@@ -1,0 +1,6 @@
+# Uploaded videos/images and the live state are runtime data, not code
+media/
+data/
+node_modules/
+.claude/
+*.log

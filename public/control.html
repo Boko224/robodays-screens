@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Управление на екраните</title>
+  <link rel="stylesheet" href="/control.css">
+</head>
+<body>
+  <header>
+    <img class="logo" src="/logo.png" alt="RoboDays '27">
+    <h1>Управление на екраните</h1>
+    <div id="status" class="pill">свързване…</div>
+  </header>
+
+  <main>
+    <section id="now" class="card wide"></section>
+
+    <section class="card">
+      <h2>📋 Плейлист <small>върти се в кръг</small></h2>
+      <div id="playlist"></div>
+      <details class="add">
+        <summary>➕ Добави елемент</summary>
+        <div id="addForm"></div>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>⏭ Опашка <small>пуска се преди плейлиста, по ред</small></h2>
+      <div id="queue"></div>
+      <h2 class="mt">🎬 Видеа и снимки</h2>
+      <label id="drop" class="drop">
+        <input type="file" id="file" multiple accept="video/mp4,video/webm,video/quicktime,.mov,.m4v,image/*" hidden>
+        Пусни файлове тук или <u>избери</u>
+        <div id="uploadStatus" class="muted"></div>
+      </label>
+      <div id="media"></div>
+    </section>
+
+    <section class="card">
+      <h2>🏆 Класиране по категории</h2>
+      <div id="categories"></div>
+    </section>
+
+    <section class="card">
+      <h2>🗓 Програма</h2>
+      <div id="schedule"></div>
+    </section>
+
+    <section class="card">
+      <h2>📰 Лента отдолу</h2>
+      <div id="ticker"></div>
+    </section>
+
+    <section class="card">
+      <h2>⚙️ Настройки</h2>
+      <div id="settings"></div>
+    </section>
+  </main>
+
+  <script src="/control.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "robotics-days-screens",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Управление на големи екрани от едно място: видеа, класиране на живо, лента със съобщения.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

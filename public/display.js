@@ -1,0 +1,514 @@
+// Display page: plays whatever the server says is "current", crossfading between items.
+// The next video is preloaded in the background so the switch is instant.
+(() => {
+  'use strict';
+  const params = new URLSearchParams(location.search);
+  const kiosk = params.has('kiosk'); // ?kiosk → no start overlay (use with Chrome --autoplay-policy flag)
+  let unlocked = kiosk;              // true once a user gesture allowed sound
+
+  const stage = document.getElementById('stage');
+  const blackoutEl = document.getElementById('blackout');
+  const tickerTrack = document.querySelector('.ticker-track');
+  const offlineEl = document.getElementById('offline');
+  const startEl = document.getElementById('start');
+
+  let state = null;
+  let shown = null;          // { playId, item, layer, video, timer, waiting, ended, page }
+  let pendingPlayId = null;  // playId currently being prepared
+  const preloads = new Map(); // itemId -> <video> preloaded for "up next"
+
+  // ---------- start / fullscreen ----------
+  function goFullscreen() {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+  if (kiosk) { startEl.remove(); document.body.classList.add('started'); }
+  else {
+    startEl.addEventListener('click', () => {
+      unlocked = true;
+      startEl.remove();
+      document.body.classList.add('started');
+      goFullscreen();
+      if (shown?.video) { shown.video.muted = !!shown.item.muted; shown.video.play().catch(() => {}); }
+    });
+  }
+  document.addEventListener('dblclick', () => {
+    if (document.fullscreenElement) document.exitFullscreen(); else goFullscreen();
+  });
+
+  // ---------- connection ----------
+  let offlineTimer = null;
+  const es = new EventSource('/events?role=display');
+  es.onmessage = (e) => {
+    clearTimeout(offlineTimer); offlineEl.classList.remove('on');
+    state = JSON.parse(e.data);
+    apply();
+  };
+  es.onerror = () => {
+    clearTimeout(offlineTimer);
+    offlineTimer = setTimeout(() => offlineEl.classList.add('on'), 3000);
+  };
+
+  const mediaUrl = (src) => '/media/' + encodeURIComponent(src);
+  const itemById = (id) => state.playlist.find((i) => i.id === id);
+  const transitionMs = () => Number(state?.settings?.transitionMs ?? 800);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  function post(body) {
+    return fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+  function sendEnded(entry) {
+    if (entry.ended) return;
+    entry.ended = true;
+    post({ type: 'ended', playId: entry.playId })
+      .catch(() => { entry.ended = false; setTimeout(() => shown === entry && sendEnded(entry), 2000); });
+  }
+
+  // ---------- main reconcile ----------
+  function apply() {
+    const root = document.documentElement.style;
+    root.setProperty('--t', transitionMs() + 'ms');
+    root.setProperty('--fit', state.settings?.fit || 'contain');
+    blackoutEl.classList.toggle('on', !!state.blackout);
+    renderTicker();
+
+    const cur = state.current;
+    if (!cur || !itemById(cur.id)) { clearStage(); managePreload(); return; }
+
+    if (!shown || shown.playId !== cur.playId) {
+      if (pendingPlayId !== cur.playId) switchTo(cur);
+    } else {
+      shown.item = itemById(cur.id);
+      refreshLayer(shown);
+      if (shown.waiting && state.autoAdvance) sendEnded(shown);
+    }
+    managePreload();
+  }
+
+  function clearStage() {
+    if (!shown) return;
+    const old = shown; shown = null;
+    old.layer.classList.remove('visible');
+    clearTimeout(old.timer);
+    setTimeout(() => dispose(old), transitionMs() + 100);
+  }
+
+  // ---------- building blocks ----------
+  function makeVideo(src) {
+    const v = document.createElement('video');
+    v.dataset.src = src;
+    v.preload = 'auto';
+    v.muted = true;
+    v.playsInline = true;
+    v.src = mediaUrl(src);
+    v.load();
+    return v;
+  }
+  function takePreload(item) {
+    const v = preloads.get(item.id);
+    if (!v) return null;
+    preloads.delete(item.id);
+    if (v.dataset.src !== item.src || v.error) { release(v); return null; }
+    return v;
+  }
+  function release(v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }
+
+  function waitReady(v) {
+    return new Promise((resolve) => {
+      if (v.readyState >= 3 || v.error) return resolve();
+      const done = () => { clearTimeout(t); v.removeEventListener('canplay', done); v.removeEventListener('error', done); resolve(); };
+      const t = setTimeout(done, 6000);
+      v.addEventListener('canplay', done);
+      v.addEventListener('error', done);
+    });
+  }
+
+  function logo(cls) { const i = new Image(); i.src = '/logo.png'; i.className = cls; i.alt = ''; return i; }
+  // The trailing "speed lines" from the logo.
+  function speedLines(cls) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 160 100');
+    svg.setAttribute('class', 'speed' + (cls ? ' ' + cls : ''));
+    const rows = [
+      [[50, 18], [80, 80]], [[0, 55], [65, 95]], [[30, 22], [62, 98]], [[10, 90], [110, 50]],
+      [[45, 115]], [[20, 40], [70, 90]], [[40, 60], [110, 50]],
+    ];
+    rows.forEach((segs, i) => segs.forEach(([x, w]) => {
+      const r = document.createElementNS(ns, 'rect');
+      r.setAttribute('x', x); r.setAttribute('y', 2 + i * 14); r.setAttribute('width', w);
+      r.setAttribute('height', 7); r.setAttribute('rx', 3.5);
+      svg.appendChild(r);
+    }));
+    return svg;
+  }
+  // Shared header for leaderboard + schedule: title, chips, lines, logo
+  function header() {
+    const head = el('div', 'hd');
+    const main = el('div', 'hd-main');
+    main.append(el('div', 'hd-title'), el('div', 'hd-chips'));
+    head.append(main, el('div', 'spacer'), speedLines(), logo('hd-logo'));
+    return head;
+  }
+  function setHeader(layer, title, chips) {
+    layer.querySelector('.hd-title').textContent = title;
+    const box = layer.querySelector('.hd-chips');
+    box.replaceChildren(...chips.filter(Boolean).map(([cls, text]) => el('span', 'chip ' + cls, text)));
+  }
+
+  async function buildLayer(item) {
+    const layer = el('div', 'layer layer-' + item.type);
+    let video = null;
+    if (item.type === 'video') {
+      video = takePreload(item) || makeVideo(item.src);
+      layer.appendChild(video);
+      await waitReady(video);
+    } else if (item.type === 'image') {
+      const img = new Image();
+      img.className = 'media';
+      img.src = mediaUrl(item.src);
+      try { await img.decode(); } catch {}
+      layer.appendChild(img);
+    } else if (item.type === 'text') {
+      layer.append(logo('tx-logo'), speedLines('tx-lines'), el('div', 'tx-title', item.title || ''), el('div', 'tx-body', item.body || ''), el('div', 'tx-bar'));
+    } else if (item.type === 'banner') {
+      const img = logo('bn-logo');
+      try { await img.decode(); } catch {}
+      layer.append(img, el('div', 'bn-body', item.body || ''), el('div', 'tx-bar'));
+    } else if (item.type === 'leaderboard' || item.type === 'schedule') {
+      const wrap = el('div', 'board');
+      wrap.append(header(), el('div', 'board-body'));
+      layer.appendChild(wrap);
+    }
+    return { layer, video };
+  }
+
+  function dispose(entry) {
+    clearTimeout(entry.timer);
+    if (entry.video) release(entry.video);
+    entry.layer.remove();
+  }
+
+  async function switchTo(cur) {
+    const item = itemById(cur.id);
+    pendingPlayId = cur.playId;
+    const built = await buildLayer(item);
+    // Something newer was requested while we were loading → throw this one away.
+    if (pendingPlayId !== cur.playId || state.current?.playId !== cur.playId) { dispose(built); return; }
+    pendingPlayId = null;
+
+    const entry = { playId: cur.playId, item: itemById(cur.id) || item, layer: built.layer, video: built.video, timer: null, waiting: false, ended: false, page: 0 };
+    stage.appendChild(entry.layer);
+    renderBoard(entry, false);
+    void entry.layer.offsetWidth; // commit opacity:0 before fading in
+    entry.layer.classList.add('visible');
+
+    const old = shown;
+    shown = entry;
+    startPlayback(entry);
+    if (old) {
+      clearTimeout(old.timer);
+      fadeAudio(old.video);
+      // Remove the old layer only once the new one is fully opaque (fallback timer just in case).
+      let done = false;
+      const finish = () => { if (done) return; done = true; dispose(old); };
+      entry.layer.addEventListener('transitionend', (e) => { if (e.target === entry.layer) finish(); });
+      setTimeout(finish, transitionMs() + 3000);
+      if (transitionMs() === 0) finish();
+    }
+  }
+
+  function startPlayback(entry) {
+    const { item } = entry;
+    const seconds = Math.max(1, Number(item.duration) || 10);
+    if (entry.video) {
+      const v = entry.video;
+      v.loop = false;
+      v.muted = !unlocked || !!item.muted;
+      v.volume = 1;
+      v.onended = () => onItemEnd(entry);
+      v.onerror = () => setTimeout(() => shown === entry && sendEnded(entry), 1500);
+      if (v.error) { setTimeout(() => shown === entry && sendEnded(entry), 1500); return; }
+      const p = v.play();
+      if (p) p.catch(() => { v.muted = true; v.play().catch(() => {}); });
+      if (item.duration > 0) entry.timer = setTimeout(() => onItemEnd(entry), item.duration * 1000);
+      if (Number.isFinite(v.duration)) post({ type: 'videoMeta', playId: entry.playId, duration: v.duration }).catch(() => {});
+    } else if (item.type === 'leaderboard' && item.categoryId === 'all') {
+      // "All categories": show each category for `duration` seconds, then end.
+      const nextPage = () => {
+        if (shown !== entry) return;
+        const pages = boardCategories(entry).length;
+        if (entry.page + 1 < pages) { entry.page++; flipPage(entry); entry.timer = setTimeout(nextPage, seconds * 1000); return; }
+        if (!state.autoAdvance) {
+          entry.waiting = true;
+          if (pages > 1) { entry.page = 0; flipPage(entry); }
+          entry.timer = setTimeout(nextPage, seconds * 1000);
+          return;
+        }
+        sendEnded(entry);
+      };
+      entry.timer = setTimeout(nextPage, seconds * 1000);
+    } else {
+      entry.timer = setTimeout(() => onItemEnd(entry), seconds * 1000);
+    }
+  }
+
+  function onItemEnd(entry) {
+    if (shown !== entry) return;
+    clearTimeout(entry.timer);
+    if (!state.autoAdvance) {
+      // Hold mode: keep showing (videos loop) until auto mode is turned back on or "Next" is pressed.
+      entry.waiting = true;
+      if (entry.video) { entry.video.currentTime = 0; entry.video.play().catch(() => {}); }
+      return;
+    }
+    sendEnded(entry);
+  }
+
+  function fadeAudio(v) {
+    if (!v || v.muted) return;
+    const steps = 15, start = v.volume;
+    let i = 0;
+    const iv = setInterval(() => {
+      i++;
+      try { v.volume = Math.max(0, start * (1 - i / steps)); } catch {}
+      if (i >= steps) clearInterval(iv);
+    }, Math.max(10, transitionMs() / steps));
+  }
+
+  // Page change inside the "all categories" leaderboard: quick fade of the board only.
+  function flipPage(entry) {
+    const body = entry.layer.querySelector('.board');
+    body.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 350, fill: 'forwards' }).onfinish = () => {
+      renderBoard(entry, false);
+      body.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, fill: 'forwards' });
+    };
+  }
+
+  function refreshLayer(entry) {
+    const { item, layer } = entry;
+    if (item.type === 'text') {
+      layer.querySelector('.tx-title').textContent = item.title || '';
+      layer.querySelector('.tx-body').textContent = item.body || '';
+    } else if (item.type === 'banner') {
+      layer.querySelector('.bn-body').textContent = item.body || '';
+    } else renderBoard(entry, true);
+  }
+  function renderBoard(entry, animate) {
+    if (entry.item.type === 'leaderboard') renderLeaderboard(entry, animate);
+    else if (entry.item.type === 'schedule') renderSchedule(entry);
+  }
+
+  function managePreload() {
+    const nextId = state.upNext;
+    const item = nextId && itemById(nextId);
+    const want = item && item.type === 'video' && item.src && (!shown || shown.item.id !== item.id) ? item : null;
+    for (const [id, v] of preloads) {
+      if (!want || id !== want.id || v.dataset.src !== want.src) { release(v); preloads.delete(id); }
+    }
+    if (want && !preloads.has(want.id)) preloads.set(want.id, makeVideo(want.src));
+    if (item && item.type === 'image' && item.src) { const img = new Image(); img.src = mediaUrl(item.src); }
+  }
+
+  // Row sizing shared by boards: fixed number of slots so few rows don't become huge.
+  function sizeRows(list, count, minSlots) {
+    const wide = innerWidth / innerHeight > 2.5;
+    const maxPerCol = wide ? 6 : 10;
+    const cols = Math.max(1, Math.ceil(count / maxPerCol));
+    const perCol = Math.max(wide ? Math.min(minSlots, 4) : minSlots, Math.ceil(count / cols));
+    list.style.gridTemplateRows = `repeat(${perCol}, 1fr)`;
+    list.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    const available = list.clientHeight || innerHeight * 0.7;
+    list.style.setProperty('--row-h', `${available / perCol}px`);
+  }
+
+  // ---------- leaderboard ----------
+  const fmtTime = (s) => {
+    if (s == null) return '—';
+    if (s < 60) return s.toFixed(2) + ' s';
+    const m = Math.floor(s / 60);
+    return `${m}:${(s - m * 60).toFixed(2).padStart(5, '0')}`;
+  };
+  const fmtScore = (cat, s) => (cat.mode === 'time' ? fmtTime(s) : String(s ?? 0));
+
+  // Points: higher first. Time: fastest first, no result yet at the bottom without a rank.
+  function sortedRows(cat) {
+    const has = (r) => (cat.mode === 'time' ? r.score != null && r.score > 0 : true);
+    const val = (r) => Number(r.score) || 0;
+    const rows = [...cat.rows].sort((a, b) => {
+      if (has(a) !== has(b)) return has(a) ? -1 : 1;
+      const d = cat.mode === 'time' ? val(a) - val(b) : val(b) - val(a);
+      return d || a.name.localeCompare(b.name, 'bg');
+    });
+    let rank = 0, prev = null;
+    rows.forEach((r, i) => {
+      if (!has(r)) { r.rank = null; return; }
+      if (val(r) !== prev) { rank = i + 1; prev = val(r); }
+      r.rank = rank;
+    });
+    return rows;
+  }
+  const hasResults = (cat) => cat.rows.some((r) => (cat.mode === 'time' ? r.score > 0 : r.score !== 0));
+
+  // Which categories this leaderboard item shows (one, or all that have teams).
+  function boardCategories(entry) {
+    const cats = state.categories || [];
+    if (entry.item.categoryId && entry.item.categoryId !== 'all') {
+      const c = cats.find((x) => x.id === entry.item.categoryId);
+      return c ? [c] : [];
+    }
+    const withRows = cats.filter((c) => c.rows.length);
+    return withRows.length ? withRows : cats.slice(0, 1);
+  }
+
+  function renderLeaderboard(entry, animate) {
+    const layer = entry.layer;
+    const body = layer.querySelector('.board-body');
+    const cats = boardCategories(entry);
+    if (entry.page >= cats.length) entry.page = 0;
+    const cat = cats[entry.page];
+    if (!cat) { setHeader(layer, 'Класиране', []); body.replaceChildren(el('div', 'empty', 'Няма категории')); return; }
+
+    setHeader(layer, cat.name, [
+      cat.group && ['group', cat.group],
+      ['mode', cat.mode === 'time' ? 'най-добро време' : 'точки'],
+      ['live', 'НА ЖИВО'],
+      cats.length > 1 && ['page', `${entry.page + 1} / ${cats.length}`],
+    ]);
+
+    let list = body.querySelector('.lb-list');
+    if (!list || list.dataset.cat !== cat.id) {
+      list = el('div', 'lb-list'); list.dataset.cat = cat.id;
+      body.replaceChildren(list);
+      animate = false;
+    }
+    let rows = sortedRows(cat);
+    const limit = Number(entry.item.limit) || 0;
+    if (limit > 0) rows = rows.slice(0, limit);
+    sizeRows(list, rows.length, 6);
+    const podium = hasResults(cat);
+
+    // FLIP: remember old positions
+    const before = new Map();
+    for (const c of list.children) if (c.dataset.id) before.set(c.dataset.id, c.getBoundingClientRect());
+    const existing = new Map([...list.children].filter((c) => c.dataset.id).map((c) => [c.dataset.id, c]));
+    list.querySelector('.empty')?.remove();
+
+    rows.forEach((r) => {
+      let row = existing.get(r.id);
+      if (!row) {
+        row = el('div', 'lb-row');
+        row.dataset.id = r.id;
+        row.append(el('div', 'lb-rank'), el('div', 'lb-name'), el('div', 'lb-score'));
+      }
+      existing.delete(r.id);
+      row.className = 'lb-row' + (podium && r.rank && r.rank <= 3 ? ' p' + r.rank : '') + (r.rank ? '' : ' nores');
+      row.querySelector('.lb-rank').textContent = r.rank ?? '–';
+      row.querySelector('.lb-name').textContent = r.name;
+      const scoreEl = row.querySelector('.lb-score');
+      const s = fmtScore(cat, r.score);
+      if (scoreEl.textContent !== s) {
+        const hadScore = scoreEl.textContent !== '';
+        scoreEl.textContent = s;
+        if (animate && hadScore) scoreEl.animate([{ transform: 'scale(1.4)' }, { transform: 'scale(1)' }], { duration: 700, easing: 'ease-out' });
+      }
+      list.appendChild(row); // moves into sorted order
+    });
+    existing.forEach((row) => row.remove());
+    if (!rows.length) list.appendChild(el('div', 'empty', 'Все още няма участници'));
+
+    if (!animate) return;
+    for (const row of list.children) {
+      const b = before.get(row.dataset.id);
+      if (!b) { row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500 }); continue; }
+      const a = row.getBoundingClientRect();
+      const dx = b.left - a.left, dy = b.top - a.top;
+      if (dx || dy) row.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 900, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    }
+  }
+
+  // ---------- schedule ----------
+  const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  function pickDay(dayId) {
+    const days = state.schedule || [];
+    if (dayId && dayId !== 'auto') return days.find((d) => d.id === dayId) || days[0];
+    return days.find((d) => d.date === todayStr()) || days[0];
+  }
+  // "09:00–10:00" → [540, 600] (minutes); missing end = next slot's start
+  function parseRange(t) {
+    const m = String(t).match(/(\d{1,2})[:.](\d{2})(?:\s*[-–—]\s*(\d{1,2})[:.](\d{2}))?/);
+    if (!m) return null;
+    return [m[1] * 60 + +m[2], m[3] != null ? m[3] * 60 + +m[4] : null];
+  }
+  const fmtDate = (iso) => { if (!iso) return ''; const [y, mo, d] = iso.split('-'); return `${d}.${mo}.${y}`; };
+
+  function renderSchedule(entry) {
+    const layer = entry.layer;
+    const body = layer.querySelector('.board-body');
+    const day = pickDay(entry.item.dayId);
+    if (!day) { setHeader(layer, 'Програма', []); body.replaceChildren(el('div', 'empty', 'Няма въведена програма')); return; }
+    const isToday = day.date === todayStr();
+    setHeader(layer, 'Програма', [['group', day.title], day.date && ['mode', fmtDate(day.date)]]);
+
+    const now = new Date(); const mins = now.getHours() * 60 + now.getMinutes();
+    const list = el('div', 'sc-list');
+    const ranges = day.items.map((s) => parseRange(s.time));
+    day.items.forEach((s, i) => {
+      const r = ranges[i];
+      let status = '';
+      if (isToday && r) {
+        const end = r[1] ?? ranges[i + 1]?.[0] ?? r[0] + 60;
+        status = mins >= end ? 'past' : mins >= r[0] ? 'now' : '';
+      }
+      const row = el('div', 'sc-row ' + status);
+      row.append(el('div', 'sc-time', s.time), el('div', 'sc-text', s.text));
+      if (status === 'now') row.append(el('div', 'sc-now', 'СЕГА'));
+      list.appendChild(row);
+    });
+    if (!day.items.length) list.appendChild(el('div', 'empty', 'Няма въведена програма'));
+    body.replaceChildren(list);
+    sizeRows(list, day.items.length, 7);
+  }
+  // keep the "СЕГА" marker current
+  setInterval(() => { if (shown?.item.type === 'schedule') renderSchedule(shown); }, 30000);
+  addEventListener('resize', () => { if (shown) renderBoard(shown, false); });
+
+  // ---------- ticker ----------
+  // Content changes are applied only when the text has fully scrolled off screen,
+  // so the ticker never visibly jumps.
+  let tickerContent = null, tickerPending = null;
+  function tickerText() {
+    const t = state.ticker || {};
+    const parts = [];
+    if (t.text) parts.push(...t.text.split('\n').map((s) => s.trim()).filter(Boolean));
+    if (t.withLeaderboard) {
+      for (const cat of state.categories || []) {
+        if (!hasResults(cat)) continue;
+        const top = sortedRows(cat).filter((r) => r.rank).slice(0, 3);
+        parts.push(`🏆 ${cat.name}${cat.group ? ' (' + cat.group + ')' : ''}:  ` + top.map((r) => `${r.rank}. ${r.name} — ${fmtScore(cat, r.score)}`).join('   ·   '));
+      }
+    }
+    return parts.join('      ◆      ');
+  }
+  function setTicker(content) {
+    tickerContent = content;
+    tickerTrack.textContent = content;
+    tickerTrack.style.animation = 'none';
+    void tickerTrack.offsetWidth;
+    const distance = innerWidth + tickerTrack.scrollWidth;
+    const speed = Math.max(120, innerHeight * 0.22); // px per second
+    tickerTrack.style.animation = `tick ${distance / speed}s linear infinite`;
+  }
+  function renderTicker() {
+    const content = tickerText();
+    const on = !!state.ticker?.enabled && content.length > 0;
+    const wasOn = document.body.classList.contains('has-ticker');
+    document.body.classList.toggle('has-ticker', on);
+    if (!on) { tickerContent = null; tickerPending = null; return; }
+    if (!wasOn || tickerContent === null) setTicker(content);
+    else if (content !== tickerContent) tickerPending = content;
+    if (shown && on !== wasOn) requestAnimationFrame(() => renderBoard(shown, false));
+  }
+  tickerTrack.addEventListener('animationiteration', () => {
+    if (tickerPending !== null) { const c = tickerPending; tickerPending = null; setTicker(c); }
+  });
+})();

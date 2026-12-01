@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoboDays '27 — екрани</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 40px;
+      background: #fff; color: #391c34; font: 18px "Montserrat", "Segoe UI", system-ui, sans-serif; padding: 24px; box-sizing: border-box; }
+    .logo { width: min(520px, 90vw); }
+    nav { display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; }
+    a { display: block; width: 280px; padding: 28px; border-radius: 14px; color: #fff; text-decoration: none; text-align: center;
+      font-weight: 900; text-transform: uppercase; font-size: 22px; }
+    a.control { background: #008662; }
+    a.display { background: #391c34; }
+    a:hover { filter: brightness(1.1); }
+    small { display: block; margin-top: 6px; font-size: 13px; font-weight: 600; text-transform: none; opacity: .85; }
+  </style>
+</head>
+<body>
+  <img class="logo" src="/logo.png" alt="RoboDays '27">
+  <nav>
+    <a class="control" href="/control">Управление<small>лаптоп / телефон на оператора</small></a>
+    <a class="display" href="/display">Дисплей<small>компютърът към екраните</small></a>
+  </nav>
+</body>
+</html>

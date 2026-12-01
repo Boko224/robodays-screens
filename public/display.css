@@ -1,0 +1,151 @@
+/* RoboDays '27 brand: plum + green + red accent on white, heavy uppercase type. */
+:root {
+  --t: 800ms;
+  --fit: contain;
+  --ticker-h: 7vh;
+  --plum: #391c34;
+  --plum-2: #5b3955;
+  --plum-tint: #f4eff3;
+  --line: #e9e1e7;
+  --green: #008662;
+  --red: #ec011e;
+  --paper: #ffffff;
+}
+html, body {
+  margin: 0; height: 100%; background: #000; color: var(--plum); overflow: hidden;
+  font-family: "Montserrat", "Segoe UI", "Arial", system-ui, sans-serif;
+}
+body.started { cursor: none; }
+
+#stage { position: fixed; inset: 0; background: var(--paper); }
+body.has-ticker #stage { bottom: var(--ticker-h); }
+
+/* Each item lives in its own layer. A new layer fades in ON TOP of the old one,
+   so there is never a dip to black between items. */
+.layer {
+  position: absolute; inset: 0; opacity: 0;
+  transition: opacity var(--t) ease-in-out;
+  display: flex; align-items: center; justify-content: center;
+  background: #000; overflow: hidden;
+}
+.layer.visible { opacity: 1; }
+.layer video, .layer img.media { width: 100%; height: 100%; object-fit: var(--fit); display: block; }
+
+/* speed lines, like the ones behind the robot in the logo */
+.speed { display: block; height: 100%; width: auto; }
+.speed rect { fill: var(--plum); }
+
+/* bottom brand stripe */
+.tx-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 1.6vh; background: linear-gradient(90deg, var(--green) 0 70%, var(--red) 70% 85%, var(--plum) 85%); }
+body.has-ticker .tx-bar { display: none; }
+
+/* ---------- idle (nothing scheduled) ---------- */
+#idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--paper); }
+#idle img { width: min(60vw, 110vh); }
+
+/* ---------- banner ---------- */
+.layer-banner { background: var(--paper); flex-direction: column; gap: 5vh; }
+.bn-logo { width: min(72vw, 120vh); max-height: 62vh; object-fit: contain; }
+.bn-body { font-size: 7vh; font-weight: 900; text-transform: uppercase; color: var(--green); text-align: center; white-space: pre-line; max-width: 90vw; }
+.bn-body:empty { display: none; }
+
+/* ---------- text slide ---------- */
+.layer-text { background: var(--paper); flex-direction: column; padding: 6vh 7vw; box-sizing: border-box; align-items: flex-start; justify-content: center; }
+.tx-logo { position: absolute; top: 4vh; right: 3vw; height: 14vh; }
+.tx-lines { height: 9vh; margin-bottom: 3vh; }
+.tx-title {
+  font-size: min(14vh, 8vw); font-weight: 900; line-height: .95; text-transform: uppercase; letter-spacing: -.01em;
+  color: var(--plum); max-width: 86vw;
+}
+.tx-body { margin-top: 4vh; font-size: min(6.5vh, 4vw); font-weight: 800; color: var(--green); white-space: pre-line; max-width: 86vw; text-transform: uppercase; }
+
+/* ---------- boards (leaderboard + schedule) ---------- */
+.layer-leaderboard, .layer-schedule { background: var(--paper); align-items: stretch; justify-content: stretch; }
+.board { display: flex; flex-direction: column; width: 100%; height: 100%; padding: 3.5vh 3.5vw 4vh; box-sizing: border-box; }
+.hd { display: flex; align-items: center; gap: 1.6vw; margin-bottom: 3vh; height: 15vh; flex: none; min-width: 0; }
+.hd-main { display: flex; flex-direction: column; justify-content: center; gap: 1.4vh; min-width: 0; flex: 0 1 auto; flex-shrink: 0.001; }
+.hd-title {
+  min-width: 0; font-size: min(8vh, 5vw); font-weight: 900;
+  text-transform: uppercase; line-height: 1; color: var(--plum); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hd-chips { display: flex; gap: 1vh; align-items: center; flex-wrap: wrap; }
+.hd-chips:empty { display: none; }
+.chip {
+  font-size: 2.4vh; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
+  padding: .8vh 1.6vh; border-radius: 99px; display: inline-flex; align-items: center; gap: 1vh;
+}
+.chip.group { background: var(--plum); color: #fff; }
+.chip.mode { background: var(--plum-tint); color: var(--plum); }
+.chip.page { background: var(--plum-tint); color: var(--plum-2); }
+.chip.live { background: var(--red); color: #fff; }
+.chip.live::before { content: ""; width: 1.3vh; height: 1.3vh; border-radius: 50%; background: #fff; animation: pulse 1.4s infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.hd .spacer { flex: 1 1 0; min-width: 0; }
+.hd .speed { height: 8vh; width: 13vh; flex: 0 1000 auto; min-width: 0; }
+.hd-logo { height: 13vh; flex: none; }
+.board-body { flex: 1; min-height: 0; display: flex; }
+.empty { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 5vh; font-weight: 800; text-transform: uppercase; color: var(--plum-2); grid-column: 1 / -1; grid-row: 1 / -1; }
+
+/* leaderboard rows: white with a thin outline; only the rank chip carries colour */
+.lb-list { flex: 1; display: grid; grid-auto-flow: column; gap: 1.3vh 2.5vw; min-height: 0; }
+.lb-row {
+  display: grid; grid-template-columns: calc(var(--row-h) * .78) 1fr auto; align-items: center;
+  gap: 1.6vw; padding: 0 2.2vw 0 calc(var(--row-h) * .14); border-radius: 1.4vh;
+  background: #fff; color: var(--plum); border: .3vh solid var(--line);
+  font-size: calc(var(--row-h) * .40); min-height: 0;
+}
+.lb-rank {
+  height: calc(var(--row-h) * .62); aspect-ratio: 1; border-radius: 1vh;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 900; background: var(--plum-tint); color: var(--plum);
+}
+.lb-name { font-weight: 800; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb-score { font-weight: 900; font-variant-numeric: tabular-nums; color: var(--plum); }
+.lb-row.nores { opacity: .55; }
+.lb-row.p1 { border-color: var(--green); }
+.lb-row.p1 .lb-rank { background: var(--green); color: #fff; }
+.lb-row.p1 .lb-score { color: var(--green); }
+.lb-row.p2 .lb-rank, .lb-row.p3 .lb-rank { background: var(--plum); color: #fff; }
+
+/* schedule rows */
+.sc-list { flex: 1; display: grid; grid-auto-flow: column; gap: 1.1vh 2.5vw; min-height: 0; }
+.sc-row {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2vw;
+  padding: 0 2vw 0 calc(var(--row-h) * .14); border-radius: 1.4vh; background: #fff; border: .3vh solid var(--line);
+  font-size: calc(var(--row-h) * .36); min-height: 0; overflow: hidden;
+}
+.sc-time {
+  font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 6.2em; text-align: center; box-sizing: border-box;
+  background: var(--plum-tint); color: var(--plum); border-radius: 1vh; padding: .3em .6em;
+}
+.sc-text { font-weight: 700; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.15; }
+.sc-row.past { opacity: .4; }
+.sc-row.now { border-color: var(--green); background: #e6f4ef; }
+.sc-row.now .sc-time { background: var(--green); color: #fff; }
+.sc-now { font-weight: 900; font-size: .7em; letter-spacing: .1em; color: #fff; background: var(--red); border-radius: 99px; padding: .3em .8em; }
+
+/* ---------- ticker ---------- */
+#ticker {
+  position: fixed; left: 0; right: 0; bottom: 0; height: var(--ticker-h);
+  background: var(--plum); color: #fff; border-top: .5vh solid var(--red);
+  display: none; align-items: center; overflow: hidden; white-space: nowrap; box-sizing: border-box;
+}
+body.has-ticker #ticker { display: flex; }
+.ticker-track {
+  display: inline-block; font-size: calc(var(--ticker-h) * .46); font-weight: 800; text-transform: uppercase;
+  will-change: transform; animation: tick 30s linear infinite;
+}
+@keyframes tick { from { transform: translateX(100vw); } to { transform: translateX(-100%); } }
+
+/* ---------- overlays ---------- */
+#blackout { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 1s ease; z-index: 50; }
+#blackout.on { opacity: 1; }
+#start {
+  position: fixed; inset: 0; z-index: 100; background: rgba(255, 255, 255, .94);
+  display: flex; align-items: center; justify-content: center; text-align: center; cursor: pointer;
+}
+#start img { width: min(45vw, 80vh); }
+#start p { font-size: 3vh; font-weight: 800; color: var(--plum); text-transform: uppercase; margin: 4vh 0 1vh; }
+#start small { color: var(--green); font-size: 2vh; font-weight: 700; }
+#offline { position: fixed; right: 1vw; top: 1vh; z-index: 60; font-size: 1.6vh; font-weight: 700; color: var(--red); opacity: 0; transition: opacity .5s; }
+#offline.on { opacity: .8; }
