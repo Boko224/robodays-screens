@@ -13,20 +13,9 @@
     <div id="status" class="pill">свързване…</div>
   </header>
 
+  <!-- Two columns on wide screens: left = what plays, right = live tools. -->
   <main>
     <section id="now" class="card wide"></section>
-
-    <section class="card">
-      <h2>🥊 Мач на живо <small>кой е на ринга + таймер</small></h2>
-      <div id="match"></div>
-    </section>
-
-    <section class="card">
-      <h2>📣 Съобщение <small>излиза върху всичко</small></h2>
-      <div id="announce"></div>
-      <h2 class="mt">⏳ Обратно броене <small>в ъгъла на екрана</small></h2>
-      <div id="countdown"></div>
-    </section>
 
     <section class="card">
       <h2>📋 Плейлист <small>върти се в кръг</small></h2>
@@ -35,6 +24,11 @@
         <summary>➕ Добави елемент</summary>
         <div id="addForm"></div>
       </details>
+    </section>
+
+    <section class="card">
+      <h2>🥊 Мач на живо <small>кой е на ринга + таймер</small></h2>
+      <div id="match"></div>
     </section>
 
     <section class="card">
@@ -50,13 +44,20 @@
     </section>
 
     <section class="card">
-      <h2>📷 Камери на живо <small>телефон → екраните</small></h2>
-      <div id="cameras"></div>
+      <h2>📣 Съобщение <small>излиза върху всичко</small></h2>
+      <div id="announce"></div>
+      <h2 class="mt">⏳ Обратно броене <small>на екрана</small></h2>
+      <div id="countdown"></div>
     </section>
 
     <section class="card">
       <h2>🏆 Класиране по категории</h2>
       <div id="categories"></div>
+    </section>
+
+    <section class="card">
+      <h2>📷 Камери на живо <small>телефон → екраните</small></h2>
+      <div id="cameras"></div>
     </section>
 
     <section class="card">
@@ -67,10 +68,7 @@
     <section class="card">
       <h2>📰 Лента отдолу</h2>
       <div id="ticker"></div>
-    </section>
-
-    <section class="card">
-      <h2>⚙️ Настройки</h2>
+      <h2 class="mt">⚙️ Настройки</h2>
       <div id="settings"></div>
     </section>
   </main>

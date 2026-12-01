@@ -715,6 +715,11 @@
     const showCd = previewMode !== 'next' && !!cd && left > -60000; // "СЕГА" stays for a minute
     countdownEl.classList.toggle('on', showCd);
     if (showCd) {
+      const size = 'size-' + (cd.size || 'm');
+      if (!countdownEl.classList.contains(size)) {
+        countdownEl.classList.remove('size-s', 'size-m', 'size-l', 'size-full');
+        countdownEl.classList.add(size);
+      }
       countdownEl.querySelector('.cd-label').textContent = cd.label || 'Започва след';
       countdownEl.querySelector('.cd-time').textContent = left > 0 ? fmtLeft(left) : 'СЕГА';
       countdownEl.classList.toggle('soon', left <= 60000);

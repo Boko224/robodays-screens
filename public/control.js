@@ -325,8 +325,16 @@
     const text = h('textarea', { rows: 2, placeholder: 'Напр. Отбор Iron Kids да се яви на ринг 2' });
     text.value = annDraft;
     text.addEventListener('input', () => { annDraft = text.value; });
-    const dur = select([['10', '10 сек'], ['30', '30 сек'], ['60', '1 мин'], ['120', '2 мин'], ['0', 'Докато не го махна']], annSecs,
-      (e) => { annSecs = e.target.value; sessionStorage.setItem('annSecs', annSecs); });
+    // preset durations + own number of seconds (any value; 0 = until removed)
+    const PRESETS = [['3', '3 сек'], ['5', '5 сек'], ['10', '10 сек'], ['15', '15 сек'], ['30', '30 сек'], ['60', '1 мин'], ['120', '2 мин'], ['0', 'Докато не го махна']];
+    const isPreset = PRESETS.some(([v]) => v === annSecs);
+    const dur = select([...PRESETS, ['custom', 'Други секунди…']], isPreset ? annSecs : 'custom', (e) => {
+      if (e.target.value !== 'custom') { annSecs = e.target.value; sessionStorage.setItem('annSecs', annSecs); }
+      own.style.display = e.target.value === 'custom' ? '' : 'none';
+    });
+    const own = h('input', { type: 'number', min: 1, class: 'num', placeholder: 'сек', value: isPreset ? '' : annSecs, style: isPreset ? 'display:none' : '' });
+    own.addEventListener('input', () => { if (own.value) { annSecs = own.value; sessionStorage.setItem('annSecs', annSecs); } });
+    const seconds = () => Number(dur.value === 'custom' ? own.value || 10 : dur.value);
     const tpl = (s) => h('button', { class: 'tab', onclick: () => { annDraft = s; text.value = s; text.focus(); } }, s.replace(/…/g, '…'));
     root.replaceChildren(
       an ? h('div', { class: 'row current', style: 'margin-bottom:10px' },
@@ -337,12 +345,13 @@
       h('div', { class: 'chips', style: 'margin:8px 0' },
         tpl('Отбор … да се яви на ринга'), tpl('Обедна почивка до …'), tpl('Техническият преглед започва'), tpl('Наградите започват след малко')),
       h('div', { class: 'inline' },
-        dur,
-        h('button', { class: 'primary', onclick: async () => { if (!text.value.trim()) return text.focus(); await api('announce', { text: text.value, seconds: Number(dur.value) }); } }, '📣 Покажи')));
+        dur, own,
+        h('button', { class: 'primary', onclick: async () => { if (!text.value.trim()) return text.focus(); await api('announce', { text: text.value, seconds: seconds() }); } }, '📣 Покажи')));
   }
 
   // ---------- countdown ----------
   let cdDraft = '';
+  let cdSize = sessionStorage.getItem('cdSize') || 'm';
   const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
   const atToday = (hhmm) => { const [hh, mm] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(hh, mm, 0, 0); return d.getTime(); };
   function fromSchedule() {
@@ -362,21 +371,26 @@
     label.value = cdDraft;
     label.addEventListener('input', () => { cdDraft = label.value; });
     const time = h('input', { type: 'time', title: 'Точен час' });
-    const go = (target) => api('countdownSet', { label: label.value.trim() || 'Започва след', target });
+    // size on screen; changing it also resizes a countdown that's already showing
+    const size = select([['s', 'Малко (в ъгъла)'], ['m', 'Средно (в ъгъла)'], ['l', 'Голямо (в ъгъла)'], ['full', 'На цял екран']], cd?.size || cdSize, (e) => {
+      cdSize = e.target.value; sessionStorage.setItem('cdSize', cdSize);
+      if (state.countdown) api('countdownSize', { size: cdSize });
+    });
+    const go = (target) => api('countdownSet', { label: label.value.trim() || 'Започва след', target, size: size.value });
     const next = fromSchedule();
     root.replaceChildren(
       cd ? h('div', { class: 'row current', style: 'margin-bottom:10px' },
         h('span', { class: 'badge camera' }, '● на екрана'),
         h('div', { class: 'grow' }, cd.label, ' — ', h('b', { id: 'ctlCd' }, '')),
         h('button', { class: 'sm', onclick: () => api('countdownClear') }, '✕ Махни')) : '',
-      h('div', { class: 'inline' }, label),
+      h('div', { class: 'inline' }, label, size),
       h('div', { class: 'inline' },
         [5, 10, 15, 30].map((min) => h('button', { class: 'sm', onclick: () => go(Date.now() + clockOffset + min * 60000) }, `${min} мин`)),
         time,
         h('button', { class: 'sm', onclick: () => { if (!time.value) return time.focus(); go(atToday(time.value) + clockOffset); } }, 'до този час')),
       h('button', {
         class: 'sm', disabled: !next, title: next ? `${next.label}` : 'Няма следващ час в програмата за днес',
-        onclick: () => next && api('countdownSet', { label: next.label, target: next.target + clockOffset }),
+        onclick: () => next && api('countdownSet', { label: next.label, target: next.target + clockOffset, size: size.value }),
       }, next ? `🗓 От програмата: ${next.label.slice(0, 40)}` : '🗓 От програмата (няма следващо)'));
     tickLive();
   }

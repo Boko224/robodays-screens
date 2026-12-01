@@ -232,6 +232,8 @@ function sanitizeItem(src, base = {}) {
 }
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+// countdown size on screen: small / medium / large corner chip, or full screen
+const cdSize = (s) => (['s', 'm', 'l', 'full'].includes(s) ? s : 'm');
 const str = (v, max) => String(v ?? '').slice(0, max);
 function needCat(id) {
   const c = state.categories.find((x) => x.id === id);
@@ -431,9 +433,10 @@ function handleAction(a, notAuthed) {
     case 'countdownSet': {
       const target = num(a.target);
       if (!(target > Date.now())) throw { status: 400, message: 'Времето трябва да е в бъдещето' };
-      state.countdown = { label: str(a.label, 120), target };
+      state.countdown = { label: str(a.label, 120), target, size: cdSize(a.size) };
       break;
     }
+    case 'countdownSize': if (state.countdown) state.countdown.size = cdSize(a.size); break;
     case 'countdownClear': state.countdown = null; break;
 
     case 'kickCamera': {

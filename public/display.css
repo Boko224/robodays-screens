@@ -195,6 +195,21 @@ body.has-ticker #matchbar { bottom: calc(var(--ticker-h) + 3vh); }
 #countdown.soon { background: var(--red); }
 body.has-ticker #countdown { bottom: calc(var(--ticker-h) + 2vh); }
 body.has-matchbar #countdown { top: 3vh; bottom: auto; }
+/* sizes: s / m (default) / l chip in the corner, or full screen */
+#countdown.size-s { padding: 1vh 1.6vh; border-radius: 1.4vh; }
+#countdown.size-s .cd-label { font-size: 1.6vh; }
+#countdown.size-s .cd-time { font-size: 4vh; }
+#countdown.size-l { padding: 2vh 3.4vh; border-radius: 2.6vh; }
+#countdown.size-l .cd-label { font-size: 3.2vh; }
+#countdown.size-l .cd-time { font-size: 11vh; }
+#countdown.size-full {
+  inset: 0 !important; /* beats the ticker/caption position tweaks */
+  border-radius: 0; align-items: center; justify-content: center; gap: 3vh;
+  background: var(--plum); transform: none;
+}
+#countdown.size-full.soon { background: var(--red); }
+#countdown.size-full .cd-label { font-size: min(6vh, 3.6vw); max-width: 90vw; white-space: normal; text-align: center; }
+#countdown.size-full .cd-time { font-size: min(34vh, 20vw); }
 .cd-label { font-size: 2.2vh; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; opacity: .9; max-width: 40vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cd-time { font-size: 6vh; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.05; }
 
