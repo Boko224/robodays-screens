@@ -91,6 +91,12 @@ details.add summary { cursor: pointer; font-weight: 800; }
 .badge.camera { color: #ff6b7f; }
 a.link { color: var(--green); font-weight: 700; word-break: break-all; }
 .row select.grow { min-width: 0; max-width: 220px; }
+
+/* playlist rows: wrap instead of squeezing the title and the setting to nothing */
+.row.pl { flex-wrap: wrap; row-gap: 8px; }
+.pl-title { flex: 1 1 180px; min-width: 0; }
+.pl-extra { flex: 1 1 170px; min-width: 0; width: auto; }
+.pl-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* tabs (categories, days) */

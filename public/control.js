@@ -166,14 +166,16 @@
       if (it.type === 'leaderboard') extra = select(catOptions(), it.categoryId || 'all', (e) => upd(it, { categoryId: e.target.value }));
       if (it.type === 'schedule') extra = select(dayOptions(), it.dayId || 'auto', (e) => upd(it, { dayId: e.target.value }));
       if (it.type === 'camera') extra = select(camOptions(it.camera || ''), it.camera || '', (e) => upd(it, { camera: e.target.value }));
-      if (extra) extra.classList.add('grow');
-      return h('div', { class: 'row' + (isCur ? ' current' : '') + (isNext && !isCur ? ' next' : '') + (it.enabled ? '' : ' disabled') },
+      if (extra) extra.classList.add('pl-extra');
+      // Row wraps: title + setting stay readable, the buttons drop to a second line when the column is narrow.
+      return h('div', { class: 'row pl' + (isCur ? ' current' : '') + (isNext && !isCur ? ' next' : '') + (it.enabled ? '' : ' disabled') },
         h('input', { type: 'checkbox', checked: it.enabled, title: 'Включено в цикъла', onchange: (e) => upd(it, { enabled: e.target.checked }) }),
         h('span', { class: 'badge ' + it.type }, TYPE_LABEL[it.type]),
-        h('div', { class: 'grow' },
+        h('div', { class: 'pl-title' },
           h('input', { class: 'title', value: it.title || '', placeholder: label(it), onchange: (e) => upd(it, { title: e.target.value }) }),
           (it.src || isCur || isNext) && h('div', { class: 'sub' }, isCur ? h('span', { class: 'tag' }, '● НА ЕКРАНА  ') : isNext ? h('span', { class: 'tag' }, 'СЛЕДВА  ') : '', it.src || '')),
         extra,
+        h('div', { class: 'pl-actions' },
         h('input', {
           class: 'num', type: 'number', min: 0, value: it.duration || '',
           title: it.type === 'leaderboard' && it.categoryId === 'all' ? 'Секунди за всяка категория' : 'Секунди',
@@ -184,7 +186,7 @@
         h('button', { class: 'sm', title: 'Сложи като следващо', onclick: () => api('queueFirst', { id: it.id }) }, '⤴ Следващо'),
         h('button', { class: 'icon sm', disabled: i === 0, onclick: () => api('moveItem', { id: it.id, dir: -1 }) }, '↑'),
         h('button', { class: 'icon sm', disabled: i === state.playlist.length - 1, onclick: () => api('moveItem', { id: it.id, dir: 1 }) }, '↓'),
-        h('button', { class: 'icon sm', title: 'Премахни', onclick: () => confirm(`Премахни „${label(it)}“ от плейлиста?`) && api('removeItem', { id: it.id }) }, '✕'));
+        h('button', { class: 'icon sm', title: 'Премахни', onclick: () => confirm(`Премахни „${label(it)}“ от плейлиста?`) && api('removeItem', { id: it.id }) }, '✕')));
     })));
   }
 
