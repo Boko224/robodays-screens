@@ -135,7 +135,7 @@ function publicState() {
     // conn changes on every reconnect, so displays know to set up a fresh video link
     if (c.role === 'camera') cameras.push({ id: c.peer, name: c.name, conn: c.conn });
   }
-  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, cameras, turn: turnConfigured(), mediaVersion };
+  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, cameras, mediaVersion };
 }
 function dropClient(c, event) {
   if (!clients.delete(c)) return;
@@ -151,38 +151,6 @@ setInterval(() => {
   if (removed) broadcast();
 }, 5000);
 
-// ---------- TURN (relays the camera video when phone and display are on different networks) ----------
-// Either Cloudflare TURN (CF_TURN_KEY_ID + CF_TURN_API_TOKEN) or any TURN server (TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL).
-const TURN = {
-  cfKey: process.env.CF_TURN_KEY_ID, cfToken: process.env.CF_TURN_API_TOKEN,
-  urls: process.env.TURN_URLS, user: process.env.TURN_USERNAME, cred: process.env.TURN_CREDENTIAL,
-};
-const turnConfigured = () => !!(TURN.urls || (TURN.cfKey && TURN.cfToken));
-const STUN = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
-let iceCache = null;
-async function iceServers() {
-  if (TURN.urls) {
-    return [...STUN, { urls: TURN.urls.split(',').map((s) => s.trim()).filter(Boolean), username: TURN.user, credential: TURN.cred }];
-  }
-  if (TURN.cfKey && TURN.cfToken) {
-    if (iceCache && iceCache.expires > Date.now()) return iceCache.servers;
-    try {
-      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(TURN.cfKey)}/credentials/generate-ice-servers`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${TURN.cfToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttl: 86400 }),
-      });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      const list = Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers];
-      iceCache = { servers: [...STUN, ...list.filter(Boolean)], expires: Date.now() + 12 * 3600e3 };
-      return iceCache.servers;
-    } catch (e) {
-      console.error('TURN credentials failed:', e.message);
-    }
-  }
-  return STUN;
-}
 // WebRTC signalling: relay a message to one specific peer (camera ↔ display).
 function relaySignal(to, payload) {
   for (const c of clients) {
@@ -519,7 +487,6 @@ const server = http.createServer(async (req, res) => {
       broadcast(); // also updates the "displays/cameras connected" info for controls
       return;
     }
-    if (p === '/api/ice') return sendJson(res, 200, { iceServers: await iceServers(), turn: turnConfigured() });
     if (p === '/api/camera/ping' && req.method === 'POST') {
       const { peer } = await readJson(req);
       let found = false;

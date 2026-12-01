@@ -8,11 +8,8 @@
   // Same id for this tab even after a network change or reload, so the server replaces the old entry.
   const peer = sessionStorage.getItem('camPeer') || 'cam-' + Math.random().toString(36).slice(2, 10);
   sessionStorage.setItem('camPeer', peer);
-  let ice = null; // ICE servers (STUN + TURN) from the server
-  async function getIce() {
-    if (!ice) ice = await fetch('/api/ice').then((r) => r.json()).then((j) => ({ iceServers: j.iceServers })).catch(() => null);
-    return ice || { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-  }
+  // Phone and display must be on the same network (no TURN relay).
+  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
   let pingTimer = null;
 
   let pin = localStorage.getItem('pin') || '';
@@ -107,7 +104,7 @@
     if (!data || !stream) return;
     if (data.type === 'offer') {
       pcs.get(data.sid)?.close();
-      const pc = new RTCPeerConnection(await getIce());
+      const pc = new RTCPeerConnection(ICE);
       pcs.set(data.sid, pc);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
       pc.onicecandidate = (e) => e.candidate && signal(from, { sid: data.sid, type: 'candidate', candidate: e.candidate });
@@ -162,7 +159,6 @@
     document.body.classList.add('live');
     $('setup').hidden = true;
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
-    getIce();
     connect();
     // Heartbeat: tells the server we're alive; if it has forgotten us (network change), reconnect.
     clearInterval(pingTimer);

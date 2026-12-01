@@ -204,16 +204,8 @@
   }
 
   // ---------- live camera (WebRTC, video goes straight from the phone) ----------
-  // STUN + TURN servers from our server (TURN relays the video when phone and display are on different networks)
-  let iceCfg = null, iceAt = 0;
-  async function getIce() {
-    if (!iceCfg || Date.now() - iceAt > 3600e3) {
-      const j = await fetch('/api/ice').then((r) => r.json()).catch(() => null);
-      if (j) { iceCfg = { iceServers: j.iceServers }; iceAt = Date.now(); }
-    }
-    return iceCfg || { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-  }
-  getIce();
+  // Phone and display must be on the same network (no TURN relay).
+  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
   const camSessions = new Map(); // session id → { pc }
   const rid = () => Math.random().toString(36).slice(2, 10);
   const signal = (to, data) => fetch('/api/signal', {
@@ -236,14 +228,11 @@
       v.addEventListener('playing', done);
     });
   }
-  async function connectCamera(cam, target) {
+  function connectCamera(cam, target) {
     closeCamera(cam);
     const sid = rid();
-    Object.assign(cam, { sid, camId: target.id, conn: target.conn, pc: null });
-    const cfg = await getIce();
-    if (cam.sid !== sid) return; // a newer connect started meanwhile
-    const pc = new RTCPeerConnection(cfg);
-    cam.pc = pc;
+    const pc = new RTCPeerConnection(ICE);
+    Object.assign(cam, { pc, sid, camId: target.id, conn: target.conn });
     camSessions.set(sid, { pc });
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
