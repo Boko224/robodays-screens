@@ -112,28 +112,44 @@
   }
 
   // ---------- now playing ----------
+  // Live thumbnail: a silent, scaled-down copy of the display (doesn't count as a display, changes nothing).
+  function thumb(which) {
+    return h('div', { class: 'thumb', title: 'Преглед на дисплея' },
+      h('iframe', { src: '/display?preview=' + which, tabindex: '-1', loading: 'lazy', 'aria-hidden': 'true' }));
+  }
   function renderNow(root) {
     const cur = state.current && byId(state.current.id);
     const nxt = state.upNext && byId(state.upNext);
-    root.replaceChildren(
-      h('div', { class: 'now-grid' },
-        h('div', { class: 'now-box live' },
-          h('div', { class: 'label' }, '● НА ЕКРАНА'),
-          h('div', { class: 'big' }, cur ? label(cur) : '—'),
-          h('div', { class: 'muted', id: 'elapsed' }, ''),
-          h('div', { class: 'bar' }, h('div', { id: 'progress' }))),
-        h('div', { class: 'now-box' },
-          h('div', { class: 'label' }, 'СЛЕДВА'),
-          h('div', { class: 'big' }, nxt ? label(nxt) : '—'),
-          h('div', { class: 'muted' }, state.queue.length ? 'от опашката' : 'от плейлиста'))),
-      h('div', { class: 'btns' },
+    // Built once so the thumbnails don't reload on every change; afterwards only texts/buttons update.
+    if (!root.querySelector('.now-grid')) {
+      root.replaceChildren(
+        h('div', { class: 'now-grid' },
+          h('div', { class: 'now-box live' },
+            h('div', { class: 'now-info' },
+              h('div', { class: 'label' }, '● НА ЕКРАНА'),
+              h('div', { class: 'big', id: 'curTitle' }),
+              h('div', { class: 'muted', id: 'elapsed' }, ''),
+              h('div', { class: 'bar' }, h('div', { id: 'progress' }))),
+            thumb('current')),
+          h('div', { class: 'now-box' },
+            h('div', { class: 'now-info' },
+              h('div', { class: 'label' }, 'СЛЕДВА'),
+              h('div', { class: 'big', id: 'nextTitle' }),
+              h('div', { class: 'muted', id: 'nextFrom' })),
+            thumb('next'))),
+        h('div', { class: 'btns', id: 'nowBtns' }));
+    }
+    $('#curTitle').textContent = cur ? label(cur) : '—';
+    $('#nextTitle').textContent = nxt ? label(nxt) : '—';
+    $('#nextFrom').textContent = state.queue.length ? 'от опашката' : 'от плейлиста';
+    $('#nowBtns').replaceChildren(
         h('button', { class: 'primary', onclick: () => api('next') }, '⏭ Следващо сега'),
         h('button', { class: state.autoAdvance ? 'on' : 'warn', onclick: () => api('setAuto', { value: !state.autoAdvance }) },
           state.autoAdvance ? '▶ Автоматично: ВКЛ' : '⏸ Задържане: текущото се повтаря'),
         h('button', { class: 'danger' + (state.blackout ? ' on' : ''), onclick: () => api('blackout', { value: !state.blackout }) },
           state.blackout ? '⬛ Черен екран: ВКЛ — махни' : '⬛ Черен екран'),
         h('a', { class: 'btn', href: '/display', target: '_blank' }, '🖥 Отвори дисплея'),
-        h('a', { class: 'btn', href: '/display', onclick: (e) => { e.preventDefault(); window.open('/display?kiosk', 'preview', 'width=960,height=540'); } }, '👁 Мини преглед')));
+        h('a', { class: 'btn', href: '/display?preview=current', onclick: (e) => { e.preventDefault(); window.open('/display?preview=current', 'preview', 'width=960,height=540'); } }, '👁 Голям преглед'));
     tickProgress();
   }
   function tickProgress() {

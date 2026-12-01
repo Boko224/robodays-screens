@@ -54,6 +54,15 @@ label.check { display: inline-flex; gap: 8px; align-items: center; cursor: point
 .now-box.live { border-color: var(--green); box-shadow: 0 0 0 1px var(--green) inset; }
 .now-box .label { font-size: 12px; letter-spacing: .12em; color: var(--muted); font-weight: 900; }
 .now-box.live .label { color: #ff5a6e; }
+.now-box { display: flex; gap: 14px; align-items: center; min-width: 0; }
+.now-info { flex: 1; min-width: 0; }
+/* live thumbnail of the display: a 1920×1080 page scaled down into the corner */
+.thumb { --w: 224px; flex: none; width: var(--w); aspect-ratio: 16 / 9; position: relative; overflow: hidden; border-radius: 8px; background: #000; border: 1px solid var(--line-2); }
+.thumb iframe { position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; border: 0; pointer-events: none; transform-origin: 0 0; transform: scale(calc(224 / 1920)); }
+@media (max-width: 900px) {
+  .thumb { --w: 144px; }
+  .thumb iframe { transform: scale(calc(144 / 1920)); }
+}
 .now-box .big { font-size: 22px; font-weight: 900; margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
 .bar { height: 6px; background: var(--raise); border-radius: 3px; overflow: hidden; margin-top: 8px; }
 .bar > div { height: 100%; background: var(--green); width: 0; transition: width 1s linear; }

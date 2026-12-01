@@ -3,8 +3,12 @@
 (() => {
   'use strict';
   const params = new URLSearchParams(location.search);
-  const kiosk = params.has('kiosk'); // ?kiosk → no start overlay (use with Chrome --autoplay-policy flag)
-  let unlocked = kiosk;              // true once a user gesture allowed sound
+  // ?preview=current | ?preview=next → silent thumbnail for the control panel: never changes anything,
+  // isn't counted as a display, no sound, no camera connection.
+  const previewMode = params.get('preview');
+  const kiosk = params.has('kiosk') || !!previewMode; // ?kiosk → no start overlay (use with Chrome --autoplay-policy flag)
+  let unlocked = kiosk && !previewMode;               // true once a user gesture allowed sound
+  let clockOffset = 0;                                // server time − local time
 
   const stage = document.getElementById('stage');
   const blackoutEl = document.getElementById('blackout');
@@ -38,11 +42,12 @@
   // ---------- connection ----------
   let offlineTimer = null;
   const myPeer = 'disp-' + Math.random().toString(36).slice(2, 10);
-  const es = new EventSource('/events?role=display&peer=' + myPeer);
+  const es = new EventSource(previewMode ? '/events?role=preview' : '/events?role=display&peer=' + myPeer);
   es.addEventListener('signal', (e) => onSignal(JSON.parse(e.data)));
   es.onmessage = (e) => {
     clearTimeout(offlineTimer); offlineEl.classList.remove('on');
     state = JSON.parse(e.data);
+    clockOffset = state.serverTime - Date.now();
     apply();
   };
   es.onerror = () => {
@@ -59,10 +64,16 @@
     return fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   }
   function sendEnded(entry) {
-    if (entry.ended) return;
+    if (previewMode || entry.ended) return;
     entry.ended = true;
     post({ type: 'ended', playId: entry.playId })
       .catch(() => { entry.ended = false; setTimeout(() => shown === entry && sendEnded(entry), 2000); });
+  }
+
+  // What this page should show: the current item, or (thumbnail of) the next one.
+  function target() {
+    if (previewMode === 'next') return state.upNext ? { id: state.upNext, playId: 'next:' + state.upNext } : null;
+    return state.current;
   }
 
   // ---------- main reconcile ----------
@@ -70,10 +81,10 @@
     const root = document.documentElement.style;
     root.setProperty('--t', transitionMs() + 'ms');
     root.setProperty('--fit', state.settings?.fit || 'contain');
-    blackoutEl.classList.toggle('on', !!state.blackout);
-    renderTicker();
+    blackoutEl.classList.toggle('on', previewMode !== 'next' && !!state.blackout);
+    if (previewMode !== 'next') renderTicker();
 
-    const cur = state.current;
+    const cur = target();
     if (!cur || !itemById(cur.id)) { clearStage(); managePreload(); return; }
 
     if (!shown || shown.playId !== cur.playId) {
@@ -189,7 +200,9 @@
       const cam = { video: v, wait, pc: null, sid: null, camId: null };
       v.addEventListener('playing', () => setCamWait(cam, null));
       const c = pickCamera(item);
-      if (c) { connectCamera(cam, c); await waitPlaying(v, 6000); }
+      // thumbnails don't open their own video link (it would double the phone's upload)
+      if (previewMode) setCamWait(cam, (item.camera || 'Камера') + ' — на живо');
+      else if (c) { connectCamera(cam, c); await waitPlaying(v, 6000); }
       else setCamWait(cam, 'Камерата не е свързана');
       return { layer, video: null, cam };
     }
@@ -276,6 +289,7 @@
   }
   // Keep the shown camera connected: follow the right phone, reconnect if it comes back.
   function refreshCamera(entry) {
+    if (previewMode) return;
     const cam = entry.cam;
     cam.video.muted = !unlocked || entry.item.muted !== false;
     const want = pickCamera(entry.item);
@@ -294,7 +308,7 @@
     pendingPlayId = cur.playId;
     const built = await buildLayer(item);
     // Something newer was requested while we were loading → throw this one away.
-    if (pendingPlayId !== cur.playId || state.current?.playId !== cur.playId) { dispose(built); return; }
+    if (pendingPlayId !== cur.playId || target()?.playId !== cur.playId) { dispose(built); return; }
     pendingPlayId = null;
 
     const entry = { playId: cur.playId, item: itemById(cur.id) || item, layer: built.layer, video: built.video, cam: built.cam, timer: null, waiting: false, ended: false, page: 0 };
@@ -332,7 +346,14 @@
       const p = v.play();
       if (p) p.catch(() => { v.muted = true; v.play().catch(() => {}); });
       if (item.duration > 0) entry.timer = setTimeout(() => onItemEnd(entry), item.duration * 1000);
-      if (Number.isFinite(v.duration)) post({ type: 'videoMeta', playId: entry.playId, duration: v.duration }).catch(() => {});
+      if (previewMode === 'current' && state.current?.startedAt) {
+        // thumbnail joins the video where the big screen is
+        const at = (Date.now() + clockOffset - state.current.startedAt) / 1000;
+        if (at > 0 && (!Number.isFinite(v.duration) || at < v.duration)) v.currentTime = at;
+      } else if (previewMode === 'next') {
+        v.pause(); v.currentTime = Math.min(1, v.duration || 1); // still frame
+      }
+      if (!previewMode && Number.isFinite(v.duration)) post({ type: 'videoMeta', playId: entry.playId, duration: v.duration }).catch(() => {});
     } else if (item.type === 'camera') {
       // Camera stays on until "Next" unless a duration is set.
       refreshCamera(entry);
@@ -406,6 +427,7 @@
   }
 
   function managePreload() {
+    if (previewMode) return;
     const nextId = state.upNext;
     const item = nextId && itemById(nextId);
     const want = item && item.type === 'video' && item.src && (!shown || shown.item.id !== item.id) ? item : null;
