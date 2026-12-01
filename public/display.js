@@ -204,6 +204,14 @@
       const img = logo('bn-logo');
       try { await img.decode(); } catch {}
       layer.append(img, el('div', 'bn-body', item.body || ''), el('div', 'tx-bar'));
+    } else if (item.type === 'qr') {
+      // title + link on the left, big QR code on the right
+      const text = el('div', 'qr-text');
+      text.append(logo('qr-logo'), el('div', 'qr-title', item.title || 'Сканирай'), el('div', 'qr-url'));
+      const img = new Image(); img.className = 'qr-img'; img.alt = '';
+      layer.append(text, img, el('div', 'tx-bar'));
+      fillQr(layer, item);
+      try { await img.decode(); } catch {}
     } else if (['leaderboard', 'schedule', 'match', 'raffle', 'sponsors'].includes(item.type)) {
       const wrap = el('div', 'board');
       wrap.append(header(), el('div', 'board-body'));
@@ -224,6 +232,16 @@
       return { layer, video: null, cam };
     }
     return { layer, video };
+  }
+
+  // QR slide: item.title = heading, item.body = the link/text inside the code
+  function fillQr(layer, item) {
+    const link = (item.body || '').trim();
+    layer.querySelector('.qr-title').textContent = item.title || 'Сканирай';
+    layer.querySelector('.qr-url').textContent = link.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const img = layer.querySelector('.qr-img');
+    const src = link ? '/api/qr?text=' + encodeURIComponent(link) : '';
+    if (img.dataset.src !== src) { img.dataset.src = src; if (src) img.src = src; else img.removeAttribute('src'); }
   }
 
   function dispose(entry) {
@@ -436,6 +454,8 @@
       layer.querySelector('.bn-body').textContent = item.body || '';
     } else if (item.type === 'camera') {
       refreshCamera(entry);
+    } else if (item.type === 'qr') {
+      fillQr(layer, item);
     } else renderBoard(entry, true);
   }
   function renderBoard(entry, animate) {

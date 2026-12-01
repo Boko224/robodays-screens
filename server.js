@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const QRCode = require('qrcode'); // QR codes for the "QR код" slide (generated here, works offline)
 
 const PORT = Number(process.env.PORT) || 3000;
 const PIN = process.env.PIN || '';
@@ -29,7 +30,7 @@ const MIME = {
 };
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match', 'raffle', 'sponsors']);
+const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match', 'raffle', 'sponsors', 'qr']);
 // Иновативни решения: each criterion 0–10; projects new to RoboDays get +15 (regulations).
 const JURY_CRITERIA = 6, JURY_NEW_BONUS = 15;
 // What a judge (judge PIN) may do: only results in the leaderboards.
@@ -757,6 +758,14 @@ const server = http.createServer(async (req, res) => {
       req.on('close', () => { if (clients.delete(client)) broadcast(); });
       broadcast(); // also updates the "displays/cameras connected" info for controls
       return;
+    }
+    if (p === '/api/qr') {
+      // QR code as SVG in the brand plum on white
+      const text = String(url.searchParams.get('text') || '').slice(0, 1000);
+      if (!text) { res.writeHead(400); return res.end(); }
+      const svg = await QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#391c34', light: '#ffffff' } });
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(svg);
     }
     if (p === '/api/camera/ping' && req.method === 'POST') {
       const { peer } = await readJson(req);

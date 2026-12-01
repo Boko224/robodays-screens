@@ -7,7 +7,7 @@
   let selCat = sessionStorage.getItem('selCat') || '';
   let selDay = sessionStorage.getItem('selDay') || '';
 
-  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач', raffle: 'томбола', sponsors: 'спонсори' };
+  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач', raffle: 'томбола', sponsors: 'спонсори', qr: 'QR код' };
   const GROUPS = ['Младша група', 'Старша група'];
 
   // ---------- tiny DOM helper ----------
@@ -184,6 +184,7 @@
       let extra = null;
       if (it.type === 'text') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'текст', onchange: (e) => upd(it, { body: e.target.value }) });
       if (it.type === 'banner') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'надпис под логото', onchange: (e) => upd(it, { body: e.target.value }) });
+      if (it.type === 'qr') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'линк в QR кода', onchange: (e) => upd(it, { body: e.target.value }) });
       if (it.type === 'leaderboard') extra = select(catOptions(), it.categoryId || 'all', (e) => upd(it, { categoryId: e.target.value }));
       if (it.type === 'schedule') extra = select(dayOptions(), it.dayId || 'auto', (e) => upd(it, { dayId: e.target.value }));
       if (it.type === 'camera') extra = select(camOptions(it.camera || ''), it.camera || '', (e) => upd(it, { camera: e.target.value }));
@@ -229,10 +230,11 @@
       const k = type.value;
       const files = media.filter((m) => m.kind === k);
       src.replaceChildren(...(files.length ? files.map((m) => h('option', { value: m.name }, m.name)) : [h('option', { value: '' }, '— първо качи файл —')]));
-      const show = { src: k === 'video' || k === 'image', cat: k === 'leaderboard', day: k === 'schedule', cam: k === 'camera', body: k === 'text' || k === 'banner' };
+      const show = { src: k === 'video' || k === 'image', cat: k === 'leaderboard', day: k === 'schedule', cam: k === 'camera', body: k === 'text' || k === 'banner' || k === 'qr' };
       duration.placeholder = k === 'camera' ? 'секунди (празно = до „Следващо“)' : 'секунди (видео: празно = цялото)';
       for (const [name, els] of Object.entries(pairs)) els.forEach((e) => { e.style.display = show[name] ? '' : 'none'; });
-      body.placeholder = k === 'banner' ? 'Надпис под логото (по желание)' : 'Текст под заглавието';
+      body.placeholder = k === 'banner' ? 'Надпис под логото (по желание)' : k === 'qr' ? 'Линк, напр. https://robodays.roboclub.bg' : 'Текст под заглавието';
+      title.placeholder = k === 'qr' ? 'напр. Сканирай за резултатите' : 'по желание';
     };
     type.addEventListener('change', fill);
     const add = h('button', {
