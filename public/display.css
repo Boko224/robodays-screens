@@ -124,6 +124,17 @@ body.has-ticker .tx-bar { display: none; }
 .sc-row.now .sc-time { background: var(--green); color: #fff; }
 .sc-now { font-weight: 900; font-size: .7em; letter-spacing: .1em; color: #fff; background: var(--red); border-radius: 99px; padding: .3em .8em; }
 
+/* ---------- live camera ---------- */
+.layer-camera video { width: 100%; height: 100%; object-fit: var(--fit); display: block; background: #000; }
+.cam-wait {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5vh;
+  background: var(--paper); transition: opacity .6s ease;
+}
+.cam-wait.hide { opacity: 0; pointer-events: none; }
+.cw-logo { width: min(50vw, 90vh); }
+.cw-text { font-size: 4.5vh; font-weight: 900; text-transform: uppercase; color: var(--plum); }
+.cw-text::before { content: "📷 "; }
+
 /* ---------- ticker ---------- */
 #ticker {
   position: fixed; left: 0; right: 0; bottom: 0; height: var(--ticker-h);

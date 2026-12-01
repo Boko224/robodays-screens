@@ -27,8 +27,8 @@ const MIME = {
 };
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner']);
-const ITEM_FIELDS = ['title', 'body', 'duration', 'enabled', 'src', 'muted', 'limit', 'categoryId', 'dayId'];
+const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera']);
+const ITEM_FIELDS = ['title', 'body', 'duration', 'enabled', 'src', 'muted', 'limit', 'categoryId', 'dayId', 'camera'];
 
 const uid = () => crypto.randomBytes(6).toString('hex');
 
@@ -125,11 +125,23 @@ function save() {
 }
 
 // ---------- live clients (Server-Sent Events) ----------
+// Each client: { res, role: 'control'|'display'|'camera', peer, name }
 const clients = new Set();
 function publicState() {
   let displays = 0;
-  for (const c of clients) if (c.role === 'display') displays++;
-  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, mediaVersion };
+  const cameras = [];
+  for (const c of clients) {
+    if (c.role === 'display') displays++;
+    if (c.role === 'camera') cameras.push({ id: c.peer, name: c.name });
+  }
+  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, cameras, mediaVersion };
+}
+// WebRTC signalling: relay a message to one specific peer (camera ↔ display).
+function relaySignal(to, payload) {
+  for (const c of clients) {
+    if (c.peer === to) { c.res.write(`event: signal\ndata: ${JSON.stringify(payload)}\n\n`); return true; }
+  }
+  return false;
 }
 function broadcast() {
   const msg = `data: ${JSON.stringify(publicState())}\n\n`;
@@ -185,6 +197,7 @@ function sanitizeItem(src, base = {}) {
   if ('src' in out) out.src = path.basename(String(out.src ?? ''));
   if ('categoryId' in out) out.categoryId = String(out.categoryId || 'all').slice(0, 40);
   if ('dayId' in out) out.dayId = String(out.dayId || 'auto').slice(0, 40);
+  if ('camera' in out) out.camera = String(out.camera || '').slice(0, 40); // camera name; '' = first connected
   return out;
 }
 
@@ -238,7 +251,9 @@ function handleAction(a, notAuthed) {
       if (!ITEM_TYPES.has(a.item?.type)) throw { status: 400, message: 'Bad type' };
       const item = sanitizeItem(a.item, {
         id: uid(), type: a.item.type, title: '', enabled: true,
-        duration: a.item.type === 'video' ? 0 : 15,
+        // video: until the end; camera: until "Next" is pressed
+        duration: a.item.type === 'video' || a.item.type === 'camera' ? 0 : 15,
+        ...(a.item.type === 'camera' ? { muted: true, camera: '' } : {}),
       });
       state.playlist.push(item);
       if (!state.current) advance();
@@ -425,19 +440,32 @@ function listMedia() {
 }
 
 // ---------- HTTP ----------
-const PAGES = { '/': 'index.html', '/display': 'display.html', '/control': 'control.html' };
+const PAGES = { '/': 'index.html', '/display': 'display.html', '/control': 'control.html', '/camera': 'camera.html' };
+const cleanId = (v) => String(v || '').replace(/[^\w-]/g, '').slice(0, 40);
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   try {
     if (p === '/events') {
+      const role = ['display', 'camera'].includes(url.searchParams.get('role')) ? url.searchParams.get('role') : 'control';
+      // A camera can put itself on the big screen, so it needs the PIN (sent as a header).
+      if (role === 'camera' && !authed(req)) return sendJson(res, 401, { error: 'PIN required' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      const client = { res, role: url.searchParams.get('role') || 'control' };
+      const client = {
+        res, role,
+        peer: cleanId(url.searchParams.get('peer')) || uid(),
+        name: String(url.searchParams.get('name') || 'Камера').slice(0, 40),
+      };
       clients.add(client);
       req.on('close', () => { clients.delete(client); broadcast(); });
-      broadcast(); // also updates the "displays connected" counter for controls
+      broadcast(); // also updates the "displays/cameras connected" info for controls
       return;
+    }
+    if (p === '/api/signal' && req.method === 'POST') {
+      const body = await readJson(req);
+      const ok = relaySignal(cleanId(body.to), { from: cleanId(body.from), data: body.data });
+      return sendJson(res, 200, { ok }); // ok:false = that peer has already left (normal on disconnect)
     }
     if (p === '/api/auth') return sendJson(res, 200, { required: !!PIN, ok: authed(req) });
     if (p === '/api/media' && req.method === 'GET') return sendJson(res, 200, listMedia());

@@ -37,7 +37,9 @@
 
   // ---------- connection ----------
   let offlineTimer = null;
-  const es = new EventSource('/events?role=display');
+  const myPeer = 'disp-' + Math.random().toString(36).slice(2, 10);
+  const es = new EventSource('/events?role=display&peer=' + myPeer);
+  es.addEventListener('signal', (e) => onSignal(JSON.parse(e.data)));
   es.onmessage = (e) => {
     clearTimeout(offlineTimer); offlineEl.classList.remove('on');
     state = JSON.parse(e.data);
@@ -178,6 +180,18 @@
       const wrap = el('div', 'board');
       wrap.append(header(), el('div', 'board-body'));
       layer.appendChild(wrap);
+    } else if (item.type === 'camera') {
+      const v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.autoplay = true;
+      const wait = el('div', 'cam-wait');
+      wait.append(logo('cw-logo'), el('div', 'cw-text', 'Свързване с камерата…'));
+      layer.append(v, wait);
+      const cam = { video: v, wait, pc: null, sid: null, camId: null };
+      v.addEventListener('playing', () => setCamWait(cam, null));
+      const c = pickCamera(item);
+      if (c) { connectCamera(cam, c); await waitPlaying(v, 6000); }
+      else setCamWait(cam, 'Камерата не е свързана');
+      return { layer, video: null, cam };
     }
     return { layer, video };
   }
@@ -185,7 +199,81 @@
   function dispose(entry) {
     clearTimeout(entry.timer);
     if (entry.video) release(entry.video);
+    if (entry.cam) { closeCamera(entry.cam); entry.cam.video.srcObject = null; }
     entry.layer.remove();
+  }
+
+  // ---------- live camera (WebRTC, video goes straight from the phone) ----------
+  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  const camSessions = new Map(); // session id → { pc }
+  const rid = () => Math.random().toString(36).slice(2, 10);
+  const signal = (to, data) => fetch('/api/signal', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, from: myPeer, data }),
+  }).catch(() => {});
+
+  // item.camera = camera name; empty = the first connected camera
+  function pickCamera(item) {
+    const cams = state.cameras || [];
+    return item.camera ? cams.find((c) => c.name === item.camera) : cams[0];
+  }
+  function setCamWait(cam, text) {
+    cam.wait.classList.toggle('hide', !text);
+    if (text) cam.wait.querySelector('.cw-text').textContent = text;
+  }
+  function waitPlaying(v, ms) {
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(t); v.removeEventListener('playing', done); resolve(); };
+      const t = setTimeout(done, ms);
+      v.addEventListener('playing', done);
+    });
+  }
+  function connectCamera(cam, target) {
+    closeCamera(cam);
+    const sid = rid();
+    const pc = new RTCPeerConnection(ICE);
+    Object.assign(cam, { pc, sid, camId: target.id });
+    camSessions.set(sid, { pc });
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.onicecandidate = (e) => e.candidate && signal(target.id, { sid, type: 'candidate', candidate: e.candidate });
+    pc.ontrack = (e) => {
+      const s = e.streams[0] || new MediaStream([e.track]);
+      if (cam.video.srcObject !== s) { cam.video.srcObject = s; cam.video.play().catch(() => {}); }
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') { closeCamera(cam); setCamWait(cam, 'Връзката с камерата прекъсна — опитвам отново…'); }
+    };
+    pc.createOffer()
+      .then((o) => pc.setLocalDescription(o))
+      .then(() => signal(target.id, { sid, type: 'offer', sdp: pc.localDescription }));
+  }
+  function closeCamera(cam) {
+    if (!cam.pc) return;
+    signal(cam.camId, { sid: cam.sid, type: 'bye' });
+    cam.pc.close();
+    camSessions.delete(cam.sid);
+    Object.assign(cam, { pc: null, sid: null, camId: null });
+  }
+  async function onSignal({ data }) {
+    const s = data && camSessions.get(data.sid);
+    if (!s) return;
+    try {
+      if (data.type === 'answer') await s.pc.setRemoteDescription(data.sdp);
+      else if (data.type === 'candidate') await s.pc.addIceCandidate(data.candidate);
+    } catch {}
+  }
+  // Keep the shown camera connected: follow the right phone, reconnect if it comes back.
+  function refreshCamera(entry) {
+    const cam = entry.cam;
+    cam.video.muted = !unlocked || entry.item.muted !== false;
+    const want = pickCamera(entry.item);
+    if (!want) {
+      closeCamera(cam);
+      setCamWait(cam, entry.item.camera ? `Камера „${entry.item.camera}“ не е свързана — чакам…` : 'Няма свързана камера — чакам…');
+    } else if (want.id !== cam.camId) {
+      setCamWait(cam, 'Свързване с камерата…');
+      connectCamera(cam, want);
+    }
   }
 
   async function switchTo(cur) {
@@ -196,7 +284,7 @@
     if (pendingPlayId !== cur.playId || state.current?.playId !== cur.playId) { dispose(built); return; }
     pendingPlayId = null;
 
-    const entry = { playId: cur.playId, item: itemById(cur.id) || item, layer: built.layer, video: built.video, timer: null, waiting: false, ended: false, page: 0 };
+    const entry = { playId: cur.playId, item: itemById(cur.id) || item, layer: built.layer, video: built.video, cam: built.cam, timer: null, waiting: false, ended: false, page: 0 };
     stage.appendChild(entry.layer);
     renderBoard(entry, false);
     void entry.layer.offsetWidth; // commit opacity:0 before fading in
@@ -232,6 +320,10 @@
       if (p) p.catch(() => { v.muted = true; v.play().catch(() => {}); });
       if (item.duration > 0) entry.timer = setTimeout(() => onItemEnd(entry), item.duration * 1000);
       if (Number.isFinite(v.duration)) post({ type: 'videoMeta', playId: entry.playId, duration: v.duration }).catch(() => {});
+    } else if (item.type === 'camera') {
+      // Camera stays on until "Next" unless a duration is set.
+      refreshCamera(entry);
+      if (item.duration > 0) entry.timer = setTimeout(() => onItemEnd(entry), item.duration * 1000);
     } else if (item.type === 'leaderboard' && item.categoryId === 'all') {
       // "All categories": show each category for `duration` seconds, then end.
       const nextPage = () => {
@@ -291,6 +383,8 @@
       layer.querySelector('.tx-body').textContent = item.body || '';
     } else if (item.type === 'banner') {
       layer.querySelector('.bn-body').textContent = item.body || '';
+    } else if (item.type === 'camera') {
+      refreshCamera(entry);
     } else renderBoard(entry, true);
   }
   function renderBoard(entry, animate) {

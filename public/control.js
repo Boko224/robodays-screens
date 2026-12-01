@@ -7,7 +7,7 @@
   let selCat = sessionStorage.getItem('selCat') || '';
   let selDay = sessionStorage.getItem('selDay') || '';
 
-  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма' };
+  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера' };
   const GROUPS = ['Младша група', 'Старша група'];
 
   // ---------- tiny DOM helper ----------
@@ -93,6 +93,7 @@
     section('now', renderNow);
     section('playlist', renderPlaylist);
     section('queue', renderQueue);
+    section('cameras', renderCameras);
     section('categories', renderCategories);
     section('schedule', renderSchedule);
     section('ticker', renderTicker);
@@ -140,7 +141,8 @@
     if (!el || !state?.current) { if (el) el.textContent = ''; return; }
     const item = byId(state.current.id); if (!item) return;
     const elapsed = (Date.now() + clockOffset - state.current.startedAt) / 1000;
-    let total = item.type === 'video' ? (item.duration > 0 ? item.duration : state.current.mediaDuration) : (item.duration || 10);
+    let total = item.type === 'video' ? (item.duration > 0 ? item.duration : state.current.mediaDuration)
+      : item.type === 'camera' ? item.duration : (item.duration || 10);
     if (item.type === 'leaderboard' && item.categoryId === 'all') total *= Math.max(1, state.categories.filter((c) => c.rows.length).length);
     if (total) {
       el.textContent = `${fmtTime(Math.min(elapsed, total))} / ${fmtTime(total)}` + (elapsed > total && !state.autoAdvance ? ' · задържано' : '');
@@ -163,6 +165,7 @@
       if (it.type === 'banner') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'надпис под логото', onchange: (e) => upd(it, { body: e.target.value }) });
       if (it.type === 'leaderboard') extra = select(catOptions(), it.categoryId || 'all', (e) => upd(it, { categoryId: e.target.value }));
       if (it.type === 'schedule') extra = select(dayOptions(), it.dayId || 'auto', (e) => upd(it, { dayId: e.target.value }));
+      if (it.type === 'camera') extra = select(camOptions(it.camera || ''), it.camera || '', (e) => upd(it, { camera: e.target.value }));
       if (extra) extra.classList.add('grow');
       return h('div', { class: 'row' + (isCur ? ' current' : '') + (isNext && !isCur ? ' next' : '') + (it.enabled ? '' : ' disabled') },
         h('input', { type: 'checkbox', checked: it.enabled, title: 'Включено в цикъла', onchange: (e) => upd(it, { enabled: e.target.checked }) }),
@@ -176,7 +179,7 @@
           title: it.type === 'leaderboard' && it.categoryId === 'all' ? 'Секунди за всяка категория' : 'Секунди',
           placeholder: it.type === 'video' ? 'цяло' : 'сек', onchange: (e) => upd(it, { duration: e.target.value }),
         }),
-        it.type === 'video' && h('button', { class: 'icon sm', title: it.muted ? 'Без звук' : 'Със звук', onclick: () => upd(it, { muted: !it.muted }) }, it.muted ? '🔇' : '🔊'),
+        (it.type === 'video' || it.type === 'camera') && h('button', { class: 'icon sm', title: it.muted ? 'Без звук' : 'Със звук', onclick: () => upd(it, { muted: !it.muted }) }, it.muted ? '🔇' : '🔊'),
         h('button', { class: 'sm', title: 'Пусни веднага (плавно)', onclick: () => api('play', { id: it.id }) }, '▶ Сега'),
         h('button', { class: 'sm', title: 'Сложи като следващо', onclick: () => api('queueFirst', { id: it.id }) }, '⤴ Следващо'),
         h('button', { class: 'icon sm', disabled: i === 0, onclick: () => api('moveItem', { id: it.id, dir: -1 }) }, '↑'),
@@ -192,17 +195,19 @@
     const src = h('select', {});
     const cat = select(catOptions(), 'all');
     const day = select(dayOptions(), 'auto');
+    const camSel = select(camOptions(''), '');
     const title = h('input', { placeholder: 'по желание' });
     const body = h('textarea', { rows: 2, placeholder: 'Текст' });
     const duration = h('input', { type: 'number', min: 0, placeholder: 'секунди (видео: празно = цялото)' });
     const pair = (lbl, el) => [h('span', {}, lbl), el];
-    const pairs = { src: pair('Файл', src), cat: pair('Категория', cat), day: pair('Ден', day), body: pair('Текст', body) };
+    const pairs = { src: pair('Файл', src), cat: pair('Категория', cat), day: pair('Ден', day), cam: pair('Камера', camSel), body: pair('Текст', body) };
     const fill = () => {
       root.dataset.type = type.value;
       const k = type.value;
       const files = media.filter((m) => m.kind === k);
       src.replaceChildren(...(files.length ? files.map((m) => h('option', { value: m.name }, m.name)) : [h('option', { value: '' }, '— първо качи файл —')]));
-      const show = { src: k === 'video' || k === 'image', cat: k === 'leaderboard', day: k === 'schedule', body: k === 'text' || k === 'banner' };
+      const show = { src: k === 'video' || k === 'image', cat: k === 'leaderboard', day: k === 'schedule', cam: k === 'camera', body: k === 'text' || k === 'banner' };
+      duration.placeholder = k === 'camera' ? 'секунди (празно = до „Следващо“)' : 'секунди (видео: празно = цялото)';
       for (const [name, els] of Object.entries(pairs)) els.forEach((e) => { e.style.display = show[name] ? '' : 'none'; });
       body.placeholder = k === 'banner' ? 'Надпис под логото (по желание)' : 'Текст под заглавието';
     };
@@ -214,14 +219,47 @@
         if (item.type === 'video' || item.type === 'image') { if (!src.value) return alert('Първо качи файл.'); item.src = src.value; }
         if (item.type === 'leaderboard') item.categoryId = cat.value;
         if (item.type === 'schedule') item.dayId = day.value;
+        if (item.type === 'camera') item.camera = camSel.value;
         await api('addItem', { item });
         title.value = ''; body.value = ''; duration.value = '';
       },
     }, 'Добави в плейлиста');
     root.replaceChildren(h('div', { class: 'form' },
-      pair('Тип', type), pairs.src, pairs.cat, pairs.day, pair('Заглавие', title), pairs.body, pair('Продължителност', duration),
+      pair('Тип', type), pairs.src, pairs.cat, pairs.day, pairs.cam, pair('Заглавие', title), pairs.body, pair('Продължителност', duration),
       h('div', { class: 'full' }, add)));
     fill();
+  }
+
+  // ---------- live cameras ----------
+  // Names of connected cameras, plus the current choice even if that phone is offline right now.
+  function camOptions(current) {
+    const names = [...new Set((state.cameras || []).map((c) => c.name))];
+    if (current && !names.includes(current)) names.push(current);
+    return [['', 'Първата свързана камера'], ...names.map((n) => [n, n + ((state.cameras || []).some((c) => c.name === n) ? '' : ' (изключена)')])];
+  }
+  async function cameraItem(name) {
+    const it = state.playlist.find((i) => i.type === 'camera' && (i.camera || '') === name);
+    if (it) return it.id;
+    const { id } = await api('addItem', { item: { type: 'camera', camera: name, title: 'Камера: ' + (name || 'първата свързана'), enabled: false } });
+    return id;
+  }
+  function renderCameras(root) {
+    const url = location.origin + '/camera';
+    const cams = state.cameras || [];
+    root.replaceChildren(
+      h('div', { class: 'muted', style: 'margin-bottom:10px' }, 'На телефона отвори ', h('a', { href: '/camera', target: '_blank', class: 'link' }, url),
+        location.protocol === 'https:' || location.hostname === 'localhost' ? '' : ' — камерата иска https:// (онлайн адреса).'),
+      cams.length
+        ? h('div', { class: 'list' }, cams.map((c) => {
+          const cur = state.current && byId(state.current.id);
+          const onAir = cur?.type === 'camera' && (cur.camera ? cur.camera === c.name : cams[0].id === c.id);
+          return h('div', { class: 'row' + (onAir ? ' current' : '') },
+            h('span', { class: 'badge camera' }, onAir ? '● на екрана' : 'свързана'),
+            h('div', { class: 'grow' }, c.name),
+            h('button', { class: 'primary sm', onclick: async () => api('play', { id: await cameraItem(c.name) }) }, '▶ Покажи сега'),
+            h('button', { class: 'sm', onclick: async () => api('queueFirst', { id: await cameraItem(c.name) }) }, '⤴ Следващо'));
+        }))
+        : h('div', { class: 'empty' }, 'Няма свързани камери.'));
   }
 
   // ---------- queue ----------
