@@ -164,7 +164,23 @@
     return head;
   }
   function setHeader(layer, title, chips) {
-    layer.querySelector('.hd-title').textContent = title;
+    const t = layer.querySelector('.hd-title');
+    if (t.textContent !== title) {
+      t.textContent = title;
+      // long titles: shrink the font until it fits next to the logo instead of cutting it with "…"
+      const fit = () => {
+        const hd = layer.querySelector('.hd');
+        const logoW = hd.querySelector('.hd-logo')?.offsetWidth || 0;
+        const avail = hd.clientWidth - logoW - innerWidth * 0.04;
+        if (avail <= 0) return;
+        t.style.fontSize = '';
+        let px = parseFloat(getComputedStyle(t).fontSize);
+        const min = innerHeight * 0.03;
+        while (t.scrollWidth > avail && px > min) { px *= 0.93; t.style.fontSize = px + 'px'; }
+      };
+      requestAnimationFrame(fit);
+      setTimeout(fit, 500); // again once the logo image has its size
+    }
     const box = layer.querySelector('.hd-chips');
     box.replaceChildren(...chips.filter(Boolean).map(([cls, text]) => el('span', 'chip ' + cls, text)));
   }
@@ -188,7 +204,7 @@
       const img = logo('bn-logo');
       try { await img.decode(); } catch {}
       layer.append(img, el('div', 'bn-body', item.body || ''), el('div', 'tx-bar'));
-    } else if (item.type === 'leaderboard' || item.type === 'schedule' || item.type === 'match') {
+    } else if (['leaderboard', 'schedule', 'match', 'raffle', 'sponsors'].includes(item.type)) {
       const wrap = el('div', 'board');
       wrap.append(header(), el('div', 'board-body'));
       layer.appendChild(wrap);
@@ -355,8 +371,8 @@
         v.pause(); v.currentTime = Math.min(1, v.duration || 1); // still frame
       }
       if (!previewMode && Number.isFinite(v.duration)) post({ type: 'videoMeta', playId: entry.playId, duration: v.duration }).catch(() => {});
-    } else if (item.type === 'camera' || item.type === 'match') {
-      // Camera and live match stay on until "Next" unless a duration is set.
+    } else if (item.type === 'camera' || item.type === 'match' || item.type === 'raffle') {
+      // Camera, live match and raffle stay on until "Next" unless a duration is set.
       if (item.type === 'camera') refreshCamera(entry);
       if (item.duration > 0) entry.timer = setTimeout(() => onItemEnd(entry), item.duration * 1000);
     } else if (item.type === 'leaderboard' && item.categoryId === 'all') {
@@ -426,6 +442,8 @@
     if (entry.item.type === 'leaderboard') renderLeaderboard(entry, animate);
     else if (entry.item.type === 'schedule') renderSchedule(entry);
     else if (entry.item.type === 'match') renderMatch(entry);
+    else if (entry.item.type === 'raffle') renderRaffle(entry);
+    else if (entry.item.type === 'sponsors') renderSponsors(entry);
   }
 
   function managePreload() {
@@ -735,6 +753,104 @@
     const p = m.players[0];
     if (!p?.name) return '';
     return m.format === 'timed' ? `${p.name} · опит ${m.round}/3` : `Презентира: ${p.name}`;
+  }
+
+  // ---------- raffle (технологична томбола) ----------
+  // The server picks the winner; here we only animate: names flicker, slow down and stop on it.
+  const SPIN_MS = 7000;
+  function raffleEntries(text) { // same rules as the server: lines / commas, "1-200" ranges
+    const out = [];
+    for (const part of String(text || '').split(/[\n,;]+/)) {
+      const s = part.trim(); if (!s) continue;
+      const m = s.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+      if (m && +m[2] >= +m[1] && +m[2] - +m[1] <= 5000) for (let n = +m[1]; n <= +m[2]; n++) out.push(String(n));
+      else out.push(s);
+    }
+    return [...new Set(out)];
+  }
+  function renderRaffle(entry) {
+    const R = state.raffle || { drawn: [] };
+    const layer = entry.layer;
+    setHeader(layer, R.title || 'Томбола', [['live', 'НА ЖИВО']]);
+    const body = layer.querySelector('.board-body');
+    if (!body.querySelector('.rf-wrap')) {
+      const wrap = el('div', 'rf-wrap');
+      const drum = el('div', 'rf-drum'); drum.append(el('div', 'rf-name'));
+      wrap.append(el('div', 'rf-label'), drum, el('div', 'rf-prev'));
+      body.replaceChildren(wrap);
+    }
+    const spin = R.spin;
+    const spinning = spin && now() - spin.at < SPIN_MS;
+    // previous winners (the one being drawn appears only after it stops)
+    const prev = R.drawn.filter((d, i) => !(spinning && i === R.drawn.length - 1)).slice(-12).reverse();
+    const box = layer.querySelector('.rf-prev');
+    box.replaceChildren(...(prev.length ? [el('span', 'rf-prev-k', 'Изтеглени:'), ...prev.map((d) => el('span', 'rf-chip', d.name))] : []));
+    if (!spin) {
+      const n = raffleEntries(R.entries).length - R.drawn.length;
+      layer.querySelector('.rf-label').textContent = n > 0 ? `${n} в играта` : 'Добави участници в управлението';
+      layer.querySelector('.rf-name').textContent = '?';
+      layer.querySelector('.rf-drum').className = 'rf-drum';
+      entry.spinId = null;
+      return;
+    }
+    if (entry.spinId === spin.id) return; // already animating / shown
+    entry.spinId = spin.id;
+    if (spinning && !previewMode) spinTo(entry, spin); else showRaffleWinner(entry, spin.winner, false);
+  }
+  function spinTo(entry, spin) {
+    const pool = raffleEntries(state.raffle.entries).filter((x) => x !== spin.winner);
+    const name = entry.layer.querySelector('.rf-name');
+    const drum = entry.layer.querySelector('.rf-drum');
+    entry.layer.querySelector('.rf-label').textContent = 'Теглим…';
+    drum.className = 'rf-drum spinning';
+    const tick = () => {
+      if (shown !== entry || entry.spinId !== spin.id) return;
+      const p = (now() - spin.at) / SPIN_MS;
+      if (p >= 1 || !pool.length) return showRaffleWinner(entry, spin.winner, true);
+      name.textContent = pool[Math.floor(Math.random() * pool.length)];
+      setTimeout(tick, 45 + 420 * p * p * p); // fast at first, slowing down
+    };
+    tick();
+  }
+  function showRaffleWinner(entry, winner, celebrate) {
+    entry.layer.querySelector('.rf-label').textContent = '🎉 Печеливш';
+    entry.layer.querySelector('.rf-name').textContent = winner;
+    entry.layer.querySelector('.rf-drum').className = 'rf-drum won';
+    if (celebrate) { confetti(entry.layer); renderRaffle(entry); }
+  }
+  function confetti(layer) {
+    const colors = ['#391c34', '#008662', '#ec011e', '#fbbf24', '#5b3955'];
+    for (let i = 0; i < 120; i++) {
+      const c = el('i', 'confetti');
+      c.style.left = Math.random() * 100 + 'vw';
+      c.style.background = colors[i % colors.length];
+      c.style.animationDelay = Math.random() * 0.6 + 's';
+      c.style.animationDuration = 2.4 + Math.random() * 1.6 + 's';
+      c.style.transform = `rotate(${Math.random() * 360}deg)`;
+      layer.appendChild(c);
+      setTimeout(() => c.remove(), 5000);
+    }
+  }
+
+  // ---------- sponsors ----------
+  function renderSponsors(entry) {
+    const S = state.sponsors || { files: [] };
+    setHeader(entry.layer, S.title || 'Партньори', []);
+    const body = entry.layer.querySelector('.board-body');
+    const key = S.files.join('|');
+    if (body.dataset.key === key) return;
+    body.dataset.key = key;
+    if (!S.files.length) { body.replaceChildren(el('div', 'empty', 'Маркирай логата със ★ в „Видеа и снимки“')); return; }
+    const n = S.files.length;
+    const grid = el('div', 'sp-grid');
+    grid.style.gridTemplateColumns = `repeat(${n <= 3 ? n : n <= 8 ? 4 : 5}, 1fr)`;
+    for (const f of S.files) {
+      const cell = el('div', 'sp-cell');
+      const img = new Image(); img.src = mediaUrl(f); img.alt = '';
+      cell.appendChild(img);
+      grid.appendChild(cell);
+    }
+    body.replaceChildren(grid);
   }
 
   // ---------- overlays: camera caption, announcement, countdown ----------

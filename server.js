@@ -11,6 +11,8 @@ const crypto = require('crypto');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PIN = process.env.PIN || '';
+// Judges get their own PIN: they can only enter results, not control the screens.
+const JUDGE_PIN = process.env.JUDGE_PIN || '';
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MEDIA_DIR = path.join(ROOT, 'media');
@@ -27,7 +29,24 @@ const MIME = {
 };
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match']);
+const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match', 'raffle', 'sponsors']);
+// Иновативни решения: each criterion 0–10; projects new to RoboDays get +15 (regulations).
+const JURY_CRITERIA = 6, JURY_NEW_BONUS = 15;
+// What a judge (judge PIN) may do: only results in the leaderboards.
+const JUDGE_ACTIONS = new Set(['rowAdd', 'rowUpdate', 'rowDelta', 'jurySheet']);
+// Raffle entries: one per line; "1-200" expands to numbers; commas also separate.
+function raffleEntries(text) {
+  const out = [];
+  for (const part of String(text || '').split(/[\n,;]+/)) {
+    const s = part.trim();
+    if (!s) continue;
+    const m = s.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+    if (m && Number(m[2]) >= Number(m[1]) && Number(m[2]) - Number(m[1]) <= 5000) {
+      for (let n = Number(m[1]); n <= Number(m[2]); n++) out.push(String(n));
+    } else out.push(s);
+  }
+  return [...new Set(out)];
+}
 
 // Match formats, from the RoboDays '27 regulations:
 //  sumo     – Мини сумо / LEGO мини сумо: battle to 2 won rounds, 3:00 per round, robots start 5 s after the signal
@@ -116,6 +135,8 @@ function defaultState() {
     match: defaultMatch(),
     announce: null,  // { text, until (ms epoch) | 0 = until removed, id }
     countdown: null, // { label, target (ms epoch) }
+    raffle: { title: 'Технологична томбола', entries: '', drawn: [], spin: null }, // spin: { id, winner, at }
+    sponsors: { title: 'Благодарим на нашите партньори', files: [] },
   };
 }
 
@@ -298,7 +319,7 @@ function moveIn(list, id, dir) {
 }
 
 // Returns a JSON-able result, or throws {status, message}.
-function handleAction(a, notAuthed) {
+function handleAction(a, notAuthed, judge = false) {
   const t = a.type;
   if (t === 'ended') {
     // Sent by the display when an item finishes. Only advance if it is still current.
@@ -310,7 +331,8 @@ function handleAction(a, notAuthed) {
     if (state.current && a.playId === state.current.playId) { state.current.mediaDuration = num(a.duration); broadcast(); }
     return { ok: true };
   }
-  if (notAuthed) throw { status: 401, message: 'PIN required' };
+  if (notAuthed && !(judge && JUDGE_ACTIONS.has(t))) throw { status: 401, message: 'PIN required' };
+  const by = a.judge ? { name: str(a.judge, 40), at: Date.now() } : null; // judges page: who changed a result
 
   switch (t) {
     case 'next': advance(); break;
@@ -327,7 +349,7 @@ function handleAction(a, notAuthed) {
       const item = sanitizeItem(a.item, {
         id: uid(), type: a.item.type, title: '', enabled: true,
         // video: until the end; camera: until "Next" is pressed
-        duration: ['video', 'camera', 'match'].includes(a.item.type) ? 0 : 15,
+        duration: ['video', 'camera', 'match', 'raffle'].includes(a.item.type) ? 0 : 15,
         ...(a.item.type === 'camera' ? { muted: true, camera: '' } : {}),
       });
       state.playlist.push(item);
@@ -381,7 +403,7 @@ function handleAction(a, notAuthed) {
     case 'catReset': { const c = needCat(a.id); c.rows.forEach((r) => { r.score = scoreValue(c, null); }); break; }
     case 'rowAdd': {
       const c = needCat(a.catId);
-      c.rows.push({ id: uid(), name: str(a.name || 'Нов отбор', 100), score: scoreValue(c, a.score) });
+      c.rows.push({ id: uid(), name: str(a.name || 'Нов отбор', 100), score: scoreValue(c, a.score), ...(by && { by }) });
       break;
     }
     case 'rowUpdate': {
@@ -389,14 +411,57 @@ function handleAction(a, notAuthed) {
       const r = c.rows.find((x) => x.id === a.id); if (!r) break;
       if ('name' in a) r.name = str(a.name, 100);
       if ('score' in a) r.score = scoreValue(c, a.score);
+      if (by) r.by = by;
       break;
     }
     case 'rowDelta': {
       const c = needCat(a.catId);
       const r = c.rows.find((x) => x.id === a.id);
-      if (r) r.score = num(num(r.score) + num(a.delta));
+      if (r) { r.score = num(num(r.score) + num(a.delta)); if (by) r.by = by; }
       break;
     }
+    case 'jurySheet': {
+      // one judge's marks for one project; the project's score = average of all judges' totals
+      const c = needCat(a.catId);
+      const r = c.rows.find((x) => x.id === a.id); if (!r) throw { status: 404, message: 'No such project' };
+      const judgeName = str(a.judge || 'Жури', 40).trim() || 'Жури';
+      const marks = Array.from({ length: JURY_CRITERIA }, (_, i) => Math.max(0, Math.min(10, num(a.marks?.[i]))));
+      r.sheets = r.sheets || {};
+      r.sheets[judgeName] = { marks, isNew: !!a.isNew, at: Date.now() };
+      const totals = Object.values(r.sheets).map((s) => s.marks.reduce((x, y) => x + y, 0) + (s.isNew ? JURY_NEW_BONUS : 0));
+      r.score = Math.round((totals.reduce((x, y) => x + y, 0) / totals.length) * 10) / 10;
+      r.by = { name: judgeName, at: Date.now() };
+      break;
+    }
+
+    // ----- raffle (технологична томбола) -----
+    case 'raffleSet': {
+      if ('title' in a) state.raffle.title = str(a.title, 100);
+      if ('entries' in a) state.raffle.entries = str(a.entries, 100000);
+      break;
+    }
+    case 'raffleDraw': {
+      // the server picks the winner (crypto random) among entries not drawn yet; the display animates to it
+      const R = state.raffle;
+      const done = new Set(R.drawn.map((d) => d.name));
+      const pool = raffleEntries(R.entries).filter((e) => !done.has(e));
+      if (!pool.length) throw { status: 400, message: 'Няма останали участници за теглене' };
+      const winner = pool[crypto.randomInt(pool.length)];
+      R.spin = { id: uid(), winner, at: Date.now() };
+      R.drawn.push({ name: winner, at: Date.now() });
+      break;
+    }
+    case 'raffleUndo': state.raffle.drawn.pop(); state.raffle.spin = null; break;
+    case 'raffleReset': state.raffle.drawn = []; state.raffle.spin = null; break;
+
+    // ----- sponsors (logos from the uploaded images) -----
+    case 'sponsorToggle': {
+      const f = path.basename(String(a.name || ''));
+      const S = state.sponsors;
+      S.files = S.files.includes(f) ? S.files.filter((x) => x !== f) : [...S.files, f];
+      break;
+    }
+    case 'sponsorsTitle': state.sponsors.title = str(a.title, 120); break;
     case 'rowRemove': { const c = needCat(a.catId); c.rows = c.rows.filter((r) => r.id !== a.id); break; }
 
     // ----- schedule (programme per day) -----
@@ -614,6 +679,8 @@ function safeJoin(base, rel) {
   return f.startsWith(base + path.sep) ? f : null;
 }
 const authed = (req) => !PIN || req.headers['x-pin'] === PIN;
+// judges: their own PIN; without one configured, the main PIN (or nothing locally) works
+const judgeAuthed = (req) => authed(req) || (!!JUDGE_PIN && req.headers['x-judge-pin'] === JUDGE_PIN) || (!JUDGE_PIN && !PIN);
 
 function sendJson(res, status, obj) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
@@ -666,7 +733,7 @@ function listMedia() {
 }
 
 // ---------- HTTP ----------
-const PAGES = { '/': 'index.html', '/display': 'display.html', '/control': 'control.html', '/camera': 'camera.html' };
+const PAGES = { '/': 'index.html', '/display': 'display.html', '/control': 'control.html', '/camera': 'camera.html', '/judge': 'judge.html' };
 const cleanId = (v) => String(v || '').replace(/[^\w-]/g, '').slice(0, 40);
 
 const server = http.createServer(async (req, res) => {
@@ -702,11 +769,13 @@ const server = http.createServer(async (req, res) => {
       const ok = relaySignal(cleanId(body.to), { from: cleanId(body.from), data: body.data });
       return sendJson(res, 200, { ok }); // ok:false = that peer has already left (normal on disconnect)
     }
-    if (p === '/api/auth') return sendJson(res, 200, { required: !!PIN, ok: authed(req) });
+    if (p === '/api/auth') {
+      return sendJson(res, 200, { required: !!PIN, ok: authed(req), judgeRequired: !!(JUDGE_PIN || PIN), judgeOk: judgeAuthed(req) });
+    }
     if (p === '/api/media' && req.method === 'GET') return sendJson(res, 200, listMedia());
     if (p === '/api/action' && req.method === 'POST') {
       const body = await readJson(req);
-      return sendJson(res, 200, handleAction(body, !authed(req)));
+      return sendJson(res, 200, handleAction(body, !authed(req), judgeAuthed(req)));
     }
     if (p === '/api/upload' && req.method === 'POST') {
       if (!authed(req)) return sendJson(res, 401, { error: 'PIN required' });

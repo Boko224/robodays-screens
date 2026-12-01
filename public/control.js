@@ -7,7 +7,7 @@
   let selCat = sessionStorage.getItem('selCat') || '';
   let selDay = sessionStorage.getItem('selDay') || '';
 
-  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач' };
+  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач', raffle: 'томбола', sponsors: 'спонсори' };
   const GROUPS = ['Младша група', 'Старша група'];
 
   // ---------- tiny DOM helper ----------
@@ -97,6 +97,8 @@
     section('match', renderMatch);
     section('announce', renderAnnounce);
     section('countdown', renderCountdown);
+    section('raffle', renderRaffle);
+    section('sponsorsCtl', renderSponsorsCtl);
     section('categories', renderCategories);
     section('schedule', renderSchedule);
     section('ticker', renderTicker);
@@ -400,6 +402,54 @@
         h('button', { onclick: () => api('matchNext') }, '⏭ Следващ мач (изчисти)')));
   }
 
+  // ---------- raffle ----------
+  // Same parsing as the server: one per line, commas, "1-200" ranges.
+  function raffleCount(text) {
+    const out = new Set();
+    for (const part of String(text || '').split(/[\n,;]+/)) {
+      const s = part.trim(); if (!s) continue;
+      const m = s.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+      if (m && +m[2] >= +m[1] && +m[2] - +m[1] <= 5000) for (let n = +m[1]; n <= +m[2]; n++) out.add(String(n));
+      else out.add(s);
+    }
+    return out.size;
+  }
+  async function showOnScreen(type, title) {
+    const cur = state.current && byId(state.current.id);
+    if (cur?.type === type) return;
+    const it = state.playlist.find((i) => i.type === type);
+    const id = it ? it.id : (await api('addItem', { item: { type, title, enabled: false } })).id;
+    await api('play', { id });
+  }
+  function renderRaffle(root) {
+    const R = state.raffle;
+    const total = raffleCount(R.entries);
+    const left = total - R.drawn.length;
+    const entries = h('textarea', { rows: 4, placeholder: 'По един на ред (имена или номера).\nДиапазон: 1-200', onchange: (e) => api('raffleSet', { entries: e.target.value }) });
+    entries.value = R.entries;
+    root.replaceChildren(
+      h('div', { class: 'inline' },
+        h('input', { class: 'grow', value: R.title, placeholder: 'Заглавие', onchange: (e) => api('raffleSet', { title: e.target.value }) })),
+      entries,
+      h('div', { class: 'muted', style: 'margin:6px 0' }, `${total} участници · ${R.drawn.length} изтеглени · ${Math.max(0, left)} остават`),
+      h('div', { class: 'btns' },
+        h('button', { class: 'primary', disabled: left <= 0, onclick: async () => { await showOnScreen('raffle', 'Томбола'); await api('raffleDraw'); } }, '🎲 Тегли на екрана'),
+        h('button', { onclick: () => showOnScreen('raffle', 'Томбола') }, '▶ Покажи томболата'),
+        h('button', { class: 'sm', disabled: !R.drawn.length, onclick: () => confirm('Да върна последното теглене?') && api('raffleUndo') }, '↶ Върни последното'),
+        h('button', { class: 'sm', disabled: !R.drawn.length, onclick: () => confirm('Да изчистя всички изтеглени?') && api('raffleReset') }, 'Нулирай')),
+      R.drawn.length ? h('div', { class: 'drawn' }, [...R.drawn].reverse().map((d) => h('span', {}, d.name))) : '');
+  }
+
+  // ---------- sponsors ----------
+  function renderSponsorsCtl(root) {
+    const S = state.sponsors;
+    root.replaceChildren(
+      h('h2', { class: 'mt' }, '⭐ Спонсори ', h('small', {}, 'маркирай логата със ★ в списъка горе')),
+      h('div', { class: 'inline' },
+        h('input', { class: 'grow', value: S.title, placeholder: 'Заглавие на слайда', onchange: (e) => api('sponsorsTitle', { title: e.target.value }) }),
+        h('button', { class: 'primary', disabled: !S.files.length, onclick: () => showOnScreen('sponsors', 'Спонсори') }, `▶ Покажи (${S.files.length})`)));
+  }
+
   // ---------- announcement ----------
   let annDraft = '';
   let annSecs = sessionStorage.getItem('annSecs') || '30';
@@ -594,6 +644,7 @@
       h('div', { class: 'list' }, c.rows.length ? c.rows.map((r) => h('div', { class: 'row lb-row' },
         h('span', { class: 'rank' }, rk.get(r.id) ?? '–'),
         h('input', { class: 'grow', value: r.name, onchange: (e) => api('rowUpdate', { catId: c.id, id: r.id, name: e.target.value }) }),
+        r.by && h('span', { class: 'muted', title: `Последна промяна: ${r.by.name}, ${new Date(r.by.at).toLocaleTimeString('bg')}` }, '⚖️ ' + r.by.name.split(' ')[0]),
         h('input', {
           class: 'num', type: 'number', step: isTime ? '0.01' : '1', value: r.score ?? '', placeholder: isTime ? 'сек' : '0',
           onchange: (e) => api('rowUpdate', { catId: c.id, id: r.id, score: e.target.value }),
@@ -661,6 +712,10 @@
       return h('div', { class: 'row' },
         h('span', { class: 'badge ' + m.kind }, TYPE_LABEL[m.kind]),
         h('div', { class: 'grow' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, fmtSize(m.size) + (inPlaylist ? ' · в плейлиста' : ''))),
+        m.kind === 'image' && h('button', {
+          class: 'sm star' + (state.sponsors?.files.includes(m.name) ? ' on' : ''), title: 'Лого на спонсор (слайд „Спонсори“)',
+          onclick: () => api('sponsorToggle', { name: m.name }),
+        }, '★ Спонсор'),
         h('button', { class: 'sm', onclick: () => api('addItem', { item: { type: m.kind, src: m.name, title: titleOf(m) } }) }, '➕ В плейлиста'),
         h('button', {
           class: 'sm', title: 'Пусни като следващо (без да влиза в цикъла)', onclick: async () => {

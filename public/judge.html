@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Съдии — RoboDays '27</title>
+  <style>
+    :root { --bg: #0a0a0a; --card: #141414; --field: #0f0f0f; --raise: #1c1c1c; --line: #2a2a2a; --text: #f2f2f2; --muted: #9a9a9a; --green: #00a678; --red: #ec011e; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 "Segoe UI", system-ui, sans-serif; padding-bottom: 40px; }
+    header { position: sticky; top: 0; z-index: 5; background: #000; border-bottom: 1px solid var(--line); padding: 10px 14px; padding-top: max(10px, env(safe-area-inset-top)); display: flex; align-items: center; gap: 10px; }
+    header .logo { height: 34px; background: #fff; border-radius: 6px; padding: 3px 6px; }
+    header .who { flex: 1; min-width: 0; }
+    header .who b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; }
+    header .who span { font-size: 12px; color: var(--muted); }
+    main { max-width: 640px; margin: 0 auto; padding: 12px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 10px; }
+    h1 { font-size: 18px; text-transform: uppercase; margin: 0 0 12px; }
+    label { display: block; font-size: 13px; color: var(--muted); font-weight: 700; margin: 12px 0 4px; }
+    input, select { width: 100%; padding: 12px; font: inherit; color: var(--text); background: var(--field); border: 1px solid #3a3a3a; border-radius: 10px; }
+    input:focus, select:focus { outline: 2px solid var(--green); border-color: var(--green); }
+    button { font: inherit; font-weight: 800; border: 1px solid #3a3a3a; border-radius: 10px; padding: 10px 14px; cursor: pointer; background: var(--raise); color: var(--text); }
+    button.primary { background: #008662; border-color: #008662; color: #fff; }
+    button.big { width: 100%; padding: 14px; font-size: 17px; margin-top: 16px; }
+    button.sm { padding: 6px 10px; font-size: 14px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .err { color: #ff6b7f; font-size: 14px; margin-top: 10px; min-height: 1em; }
+    .row { display: flex; align-items: center; gap: 10px; }
+    .grow { flex: 1; min-width: 0; }
+    .p-name { font-weight: 800; font-size: 17px; overflow-wrap: anywhere; }
+    .p-score { font-size: 28px; font-weight: 900; font-variant-numeric: tabular-nums; color: var(--green); min-width: 3ch; text-align: right; }
+    .rank { width: 30px; height: 30px; border-radius: 8px; background: var(--raise); display: flex; align-items: center; justify-content: center; font-weight: 900; flex: none; }
+    .btns { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 10px; }
+    .btns button { padding: 12px 0; font-size: 17px; }
+    .btns .neg { color: #ff8a98; }
+    .by { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .crit { display: grid; grid-template-columns: 1fr 84px; gap: 8px; align-items: center; margin-top: 8px; }
+    .crit input { text-align: center; font-size: 18px; font-weight: 800; padding: 8px; }
+    .check { display: flex; gap: 10px; align-items: center; margin-top: 12px; font-weight: 700; }
+    .check input { width: 22px; height: 22px; accent-color: var(--green); }
+    .total { font-size: 15px; margin-top: 10px; }
+    .total b { font-size: 22px; color: var(--green); }
+    details > summary { list-style: none; cursor: pointer; }
+    details > summary::-webkit-details-marker { display: none; }
+    .flash { animation: flash .8s ease; }
+    @keyframes flash { from { background: rgba(0, 166, 120, .35); } }
+    .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #008662; color: #fff; padding: 10px 16px; border-radius: 99px; font-weight: 800; opacity: 0; transition: opacity .3s; pointer-events: none; }
+    .toast.on { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <img class="logo" src="/logo.png" alt="RoboDays '27">
+    <div class="who"><b id="hdCat">Съдии</b><span id="hdName"></span></div>
+    <button id="switch" class="sm" hidden>Смени</button>
+  </header>
+
+  <main>
+    <!-- login / choose category -->
+    <section id="setup" class="card">
+      <h1>⚖️ Съдийски панел</h1>
+      <label for="jName">Твоето име</label>
+      <input id="jName" placeholder="напр. Иван Петров" autocomplete="name">
+      <div id="pinRow" hidden>
+        <label for="jPin">PIN за съдии</label>
+        <input id="jPin" type="password" inputmode="numeric" autocomplete="off">
+      </div>
+      <label for="jCat">Категория</label>
+      <select id="jCat"></select>
+      <button id="go" class="primary big">Влез</button>
+      <div id="err" class="err"></div>
+    </section>
+
+    <!-- results of the chosen category -->
+    <section id="work" hidden>
+      <input id="search" placeholder="🔍 Търси участник" style="margin-bottom:10px">
+      <div id="list"></div>
+      <div class="card">
+        <div class="row">
+          <input id="newName" class="grow" placeholder="Нов участник / проект">
+          <button id="add" class="primary">➕</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast"></div>
+
+  <script src="/judge.js"></script>
+</body>
+</html>
