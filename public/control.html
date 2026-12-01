@@ -13,11 +13,25 @@
     <div id="status" class="pill">свързване…</div>
   </header>
 
-  <!-- Two columns on wide screens: left = what plays, right = live tools. -->
+  <!-- 3 columns (wide): playlist · announcement/countdown · live match.
+       2 columns: announcement as a wide strip on top, then playlist · live match. -->
   <main>
     <section id="now" class="card wide"></section>
 
-    <section class="card">
+    <section id="c-announce" class="card">
+      <div class="split">
+        <div>
+          <h2>📣 Съобщение <small>излиза върху всичко</small></h2>
+          <div id="announce"></div>
+        </div>
+        <div>
+          <h2>⏳ Обратно броене <small>на екрана</small></h2>
+          <div id="countdown"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="c-playlist" class="card">
       <h2>📋 Плейлист <small>върти се в кръг</small></h2>
       <div id="playlist"></div>
       <details class="add">
@@ -26,12 +40,12 @@
       </details>
     </section>
 
-    <section class="card">
-      <h2>🥊 Мач на живо <small>кой е на ринга + таймер</small></h2>
+    <section id="c-match" class="card">
+      <h2>🥊 Мач на живо <small>по регламента на категорията</small></h2>
       <div id="match"></div>
     </section>
 
-    <section class="card">
+    <section id="c-queue" class="card">
       <h2>⏭ Опашка <small>пуска се преди плейлиста, по ред</small></h2>
       <div id="queue"></div>
       <h2 class="mt">🎬 Видеа и снимки</h2>
@@ -43,29 +57,22 @@
       <div id="media"></div>
     </section>
 
-    <section class="card">
-      <h2>📣 Съобщение <small>излиза върху всичко</small></h2>
-      <div id="announce"></div>
-      <h2 class="mt">⏳ Обратно броене <small>на екрана</small></h2>
-      <div id="countdown"></div>
-    </section>
-
-    <section class="card">
+    <section id="c-categories" class="card">
       <h2>🏆 Класиране по категории</h2>
       <div id="categories"></div>
     </section>
 
-    <section class="card">
+    <section id="c-cameras" class="card">
       <h2>📷 Камери на живо <small>телефон → екраните</small></h2>
       <div id="cameras"></div>
     </section>
 
-    <section class="card">
+    <section id="c-schedule" class="card">
       <h2>🗓 Програма</h2>
       <div id="schedule"></div>
     </section>
 
-    <section class="card">
+    <section id="c-ticker" class="card">
       <h2>📰 Лента отдолу</h2>
       <div id="ticker"></div>
       <h2 class="mt">⚙️ Настройки</h2>

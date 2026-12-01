@@ -121,6 +121,28 @@ a.link { color: var(--green); font-weight: 700; word-break: break-all; }
 .ctl-timer { font-size: 32px; font-weight: 900; font-variant-numeric: tabular-nums; min-width: 4.5ch; padding: 2px 12px; border-radius: 8px; background: var(--raise); }
 .ctl-timer[data-state="warn"], .ctl-timer[data-state="over"] { background: var(--red); color: #fff; }
 .badge.match { color: #fdba74; }
+.rally-pts { min-width: 3ch; text-align: right; font-size: 18px; font-variant-numeric: tabular-nums; }
+
+/* Announcement + countdown: side by side when the card is a wide strip, stacked in a column */
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.split h2 { margin-top: 0; }
+@media (max-width: 1679px) {
+  #c-announce { grid-column: 1 / -1; } /* wide strip on top */
+}
+@media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+
+/* Wide screens (3 columns): playlist left · announcement/countdown top centre · live match right */
+@media (min-width: 1680px) {
+  #c-announce .split { grid-template-columns: 1fr; }
+  #c-playlist { order: 1; }
+  #c-announce { order: 2; }
+  #c-match { order: 3; }
+  #c-queue { order: 4; }
+  #c-categories { order: 5; }
+  #c-cameras { order: 6; }
+  #c-schedule { order: 7; }
+  #c-ticker { order: 8; }
+}
 
 /* tabs (categories, days) */
 .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

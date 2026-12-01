@@ -29,24 +29,49 @@ const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match']);
 
-// "Now on the ring": one live match. b.name empty = single competitor (rally, line following, maze).
+// Match formats, from the RoboDays '27 regulations:
+//  sumo     – Мини сумо / LEGO мини сумо: battle to 2 won rounds, 3:00 per round, robots start 5 s after the signal
+//  football – Робо футбол: goals, 3:00 playing time, cards; knockout tie → 2:00 golden goal, then penalties; group 3/1/0
+//  timed    – Следене на линия / LEGO / 3D лабиринт: one robot, 3 attempts, best time; time limit; maze +15 s per touch
+//  rally    – Рали: up to 4 robots, 3:00, +1 lap / −1 backwards / −0.5 obstacle; tie → 1:00 replay
+//  jury     – Иновативни решения: presentation to the jury
+const FORMATS = {
+  sumo: { players: 2, timer: 180 },
+  football: { players: 2, timer: 180 },
+  timed: { players: 1, timer: 0 },
+  rally: { players: 4, timer: 180 },
+  jury: { players: 1, timer: 0 },
+};
+function guessFormat(name = '') {
+  if (/сумо/i.test(name)) return 'sumo';
+  if (/футбол/i.test(name)) return 'football';
+  if (/линия|лабиринт/i.test(name)) return 'timed';
+  if (/рали/i.test(name)) return 'rally';
+  if (/иновативн/i.test(name)) return 'jury';
+  return 'sumo';
+}
+const newPlayer = (name = '') => ({ name, score: 0, yellow: 0, red: 0, attempts: [] });
 // timer: duration 0 = stopwatch (counts up); elapsed is ms accumulated while paused.
+// round = sumo round / timed attempt number; pen = penalty seconds on the current attempt; winner = player index or −1
 const defaultMatch = () => ({
-  categoryId: '', round: '', a: { name: '', score: 0 }, b: { name: '', score: 0 },
-  showScore: true, overlay: true, winner: '',
+  categoryId: '', format: 'sumo', stage: '', players: [newPlayer(), newPlayer()],
+  round: 1, phase: '', pen: 0, winner: -1, showScore: true, overlay: true,
   timer: { duration: 180, running: false, startedAt: 0, elapsed: 0 },
 });
 const ITEM_FIELDS = ['title', 'body', 'duration', 'enabled', 'src', 'muted', 'limit', 'categoryId', 'dayId', 'camera'];
 
 const uid = () => crypto.randomBytes(6).toString('hex');
 
-// Categories from RoboDays '26 — 'points': more is better, 'time': less is better (seconds).
+// Categories of RoboDays '27 — 'points': more is better, 'time': less is better (seconds).
 const CATEGORY_SEED = [
   ['Робо футбол', 'points'], ['Иновативни решения', 'points'], ['3D лабиринт', 'time'],
   ['LEGO мини сумо', 'points'], ['Мини сумо', 'points'], ['Рали – автономни', 'points'],
-  ['Рали – управляеми', 'points'], ['Следене на линия', 'time'],
+  ['Рали – управляеми', 'points'], ['Следене на линия', 'time'], ['LEGO следене на линия', 'time'],
 ];
-const seedCategories = () => CATEGORY_SEED.map(([name, mode]) => ({ id: uid(), name, group: '', mode, rows: [] }));
+// time limit / penalty per attempt for the timed categories (regulations)
+const timedRules = (name) => (/лабиринт/i.test(name) ? { limit: 360, penalty: 15 } : /линия/i.test(name) ? { limit: 300, penalty: 0 } : {});
+const makeCategory = (name, mode) => ({ id: uid(), name, group: '', mode, format: guessFormat(name), ...timedRules(name), rows: [] });
+const seedCategories = () => CATEGORY_SEED.map(([name, mode]) => makeCategory(name, mode));
 
 // Programme template based on RoboDays '26 — edit it in the control panel.
 const slot = (time, text) => ({ id: uid(), time, text });
@@ -102,12 +127,29 @@ function migrate(saved) {
   s.ticker = { ...d.ticker, ...saved.ticker };
   s.settings = { ...d.settings, ...saved.settings };
   s.match = { ...d.match, ...saved.match, timer: { ...d.match.timer, ...saved.match?.timer } };
+  if (saved.match && !Array.isArray(saved.match.players)) {
+    // older version: a/b/round/winner
+    const o = saved.match || {};
+    s.match.players = [newPlayer(o.a?.name), newPlayer(o.b?.name)];
+    s.match.players[0].score = Number(o.a?.score) || 0; s.match.players[1].score = Number(o.b?.score) || 0;
+    s.match.stage = o.round || ''; s.match.winner = o.winner === 'a' ? 0 : o.winner === 'b' ? 1 : -1;
+    for (const k of ['a', 'b', 'round']) delete s.match[k];
+    s.match.round = 1;
+  }
   // timed announcements (their hide-timer is gone) and finished countdowns don't survive a restart
   if (s.announce?.until) s.announce = null;
   if (s.countdown && s.countdown.target < Date.now()) s.countdown = null;
   if (old) {
     s.categories = d.categories;
     s.playlist = [bannerItem(), ...s.playlist, d.playlist[1]];
+  }
+  // every category gets a match format (+ time limit/penalty for timed ones); add new '27 categories
+  for (const c of s.categories) {
+    if (!c.format) c.format = guessFormat(c.name);
+    if (c.limit == null) Object.assign(c, timedRules(c.name));
+  }
+  for (const [name, mode] of CATEGORY_SEED) {
+    if (!s.categories.some((c) => c.name === name)) s.categories.push(makeCategory(name, mode));
   }
   if (!Array.isArray(s.schedule)) s.schedule = d.schedule;
   delete s.leaderboard;
@@ -232,6 +274,7 @@ function sanitizeItem(src, base = {}) {
 }
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const resetTimer = (m, duration) => { m.timer = { duration: Math.max(0, num(duration)), running: false, startedAt: 0, elapsed: 0 }; };
 // countdown size on screen: small / medium / large corner chip, or full screen
 const cdSize = (s) => (['s', 'm', 'l', 'full'].includes(s) ? s : 'm');
 const str = (v, max) => String(v ?? '').slice(0, max);
@@ -308,7 +351,11 @@ function handleAction(a, notAuthed) {
 
     // ----- categories (each has its own leaderboard) -----
     case 'catAdd': {
-      const c = { id: uid(), name: str(a.name || 'Нова категория', 100), group: str(a.group, 60), mode: a.mode === 'time' ? 'time' : 'points', rows: [] };
+      const c = makeCategory(str(a.name || 'Нова категория', 100), a.mode === 'time' ? 'time' : 'points');
+      c.group = str(a.group, 60);
+      if (FORMATS[a.format]) c.format = a.format;
+      if ('limit' in a) c.limit = num(a.limit);
+      if ('penalty' in a) c.penalty = num(a.penalty);
       state.categories.push(c);
       changed();
       return { ok: true, id: c.id };
@@ -317,6 +364,9 @@ function handleAction(a, notAuthed) {
       const c = needCat(a.id);
       if ('name' in a) c.name = str(a.name, 100);
       if ('group' in a) c.group = str(a.group, 60);
+      if ('format' in a && FORMATS[a.format]) c.format = a.format;
+      if ('limit' in a) c.limit = Math.max(0, num(a.limit));
+      if ('penalty' in a) c.penalty = Math.max(0, num(a.penalty));
       if ('mode' in a && a.mode !== c.mode) {
         c.mode = a.mode === 'time' ? 'time' : 'points';
         c.rows.forEach((r) => { r.score = scoreValue(c, r.score); });
@@ -389,25 +439,109 @@ function handleAction(a, notAuthed) {
     // ----- live match -----
     case 'matchSet': {
       const m = state.match, p = a.patch || {};
-      if ('categoryId' in p) m.categoryId = str(p.categoryId, 40);
-      if ('round' in p) m.round = str(p.round, 60);
-      if ('a' in p) m.a.name = str(p.a, 100);
-      if ('b' in p) m.b.name = str(p.b, 100);
+      if ('categoryId' in p) {
+        m.categoryId = str(p.categoryId, 40);
+        const c = state.categories.find((x) => x.id === m.categoryId);
+        const fmt = c ? c.format || guessFormat(c.name) : m.format;
+        if (fmt !== m.format) {
+          // switching format: right number of competitors, the format's timer, fresh round
+          m.format = fmt;
+          m.players = Array.from({ length: FORMATS[fmt].players }, (_, i) => newPlayer(m.players[i]?.name || ''));
+          Object.assign(m, { round: 1, phase: '', pen: 0, winner: -1 });
+          resetTimer(m, FORMATS[fmt].timer);
+        }
+      }
+      if ('stage' in p) m.stage = str(p.stage, 60);
       if ('showScore' in p) m.showScore = !!p.showScore;
       if ('overlay' in p) m.overlay = !!p.overlay;
       break;
     }
+    case 'matchName': { const pl = state.match.players[a.i]; if (pl) pl.name = str(a.name, 100); break; }
     case 'matchScore': {
-      const side = a.side === 'b' ? 'b' : 'a';
-      state.match[side].score = Math.max(0, num(state.match[side].score) + num(a.delta));
+      const m = state.match, pl = m.players[a.i];
+      if (!pl) break;
+      // rally points can go below zero (penalties) and come in halves
+      pl.score = Math.round((num(pl.score) + num(a.delta)) * 2) / 2;
+      if (m.format !== 'rally') pl.score = Math.max(0, pl.score);
+      if (m.format === 'sumo' && pl.score >= 2) m.winner = a.i; // 2 won rounds win the battle
       break;
     }
-    case 'matchWinner': state.match.winner = ['a', 'b'].includes(a.side) ? a.side : ''; break;
-    case 'matchNext': {
-      // next match in the same category/round: clear names, scores, winner, reset the timer
+    case 'matchCard': {
+      const pl = state.match.players[a.i];
+      if (pl && (a.color === 'yellow' || a.color === 'red')) pl[a.color] = Math.max(0, num(pl[a.color]) + num(a.delta));
+      break;
+    }
+    case 'matchWinner': state.match.winner = Number.isInteger(a.i) && state.match.players[a.i] ? a.i : -1; break;
+    case 'matchRound': {
+      // sumo: next round / timed: next attempt — fresh timer
       const m = state.match;
-      Object.assign(m, { a: { name: '', score: 0 }, b: { name: '', score: 0 }, winner: '' });
-      Object.assign(m.timer, { running: false, startedAt: 0, elapsed: 0 });
+      m.round = Math.max(1, num(m.round) + (num(a.delta) || 1));
+      m.pen = 0;
+      resetTimer(m, m.timer.duration);
+      break;
+    }
+    case 'matchPhase': {
+      // football: regular time 3:00, extra time 2:00 golden goal, penalties (no clock)
+      const m = state.match;
+      m.phase = ['overtime', 'penalties', 'replay'].includes(a.phase) ? a.phase : '';
+      resetTimer(m, { overtime: 120, penalties: 0, replay: 60 }[m.phase] ?? FORMATS[m.format].timer);
+      break;
+    }
+    case 'attemptPenalty': {
+      const m = state.match, c = state.categories.find((x) => x.id === m.categoryId);
+      m.pen = Math.max(0, num(m.pen) + num(a.delta) * (c?.penalty || 15));
+      break;
+    }
+    case 'attemptFinish': {
+      // timed: stop the clock and store this attempt (time + penalties, or DNF)
+      const m = state.match, pl = m.players[0], t = m.timer;
+      const ms = t.elapsed + (t.running ? Date.now() - t.startedAt : 0);
+      Object.assign(t, { running: false, startedAt: 0, elapsed: ms });
+      pl.attempts.push({ ms: a.dnf ? null : ms + num(m.pen) * 1000, dnf: !!a.dnf, pen: num(m.pen) });
+      break;
+    }
+    case 'attemptRemove': state.match.players[0]?.attempts.splice(num(a.index), 1); break;
+    case 'matchRecord': {
+      // write the result into the category's leaderboard
+      const m = state.match, c = needCat(m.categoryId);
+      const row = (name) => {
+        let r = c.rows.find((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase());
+        if (!r) { r = { id: uid(), name: name.trim(), score: scoreValue(c, null) }; c.rows.push(r); }
+        return r;
+      };
+      const named = m.players.filter((p) => p.name.trim());
+      if (!named.length) throw { status: 400, message: 'Няма участници' };
+      let note = '';
+      if (m.format === 'football') {
+        const [p1, p2] = m.players;
+        if (!p1.name.trim() || !p2.name.trim()) throw { status: 400, message: 'Трябват двама участници' };
+        if (p1.score === p2.score) { row(p1.name).score += 1; row(p2.name).score += 1; note = 'равенство: +1 т. на двамата'; }
+        else { const w = p1.score > p2.score ? p1 : p2; row(w.name).score += 3; row(w === p1 ? p2.name : p1.name); note = `${w.name}: +3 т.`; }
+      } else if (m.format === 'sumo') {
+        if (m.winner < 0) throw { status: 400, message: 'Първо отбележи победител' };
+        const w = m.players[m.winner]; row(w.name).score += 1; m.players.forEach((p) => p.name.trim() && row(p.name));
+        note = `${w.name}: +1 победа`;
+      } else if (m.format === 'rally') {
+        named.forEach((p) => { row(p.name).score += p.score; });
+        note = 'точките от рунда са добавени';
+      } else if (m.format === 'timed') {
+        const best = named[0].attempts.filter((x) => !x.dnf && x.ms != null).map((x) => x.ms / 1000).sort((x, y) => x - y)[0];
+        const r = row(named[0].name);
+        if (best != null && (r.score == null || r.score <= 0 || best < r.score)) r.score = Math.round(best * 100) / 100;
+        note = best != null ? `най-добро време ${best.toFixed(2)} s` : 'без финиширал опит';
+      } else {
+        named.forEach((p) => row(p.name));
+        note = 'участникът е добавен (точките се въвеждат от журито)';
+      }
+      changed();
+      return { ok: true, note };
+    }
+    case 'matchNext': {
+      // next match in the same category/stage: clear competitors, scores, attempts; fresh timer
+      const m = state.match;
+      m.players = m.players.map(() => newPlayer());
+      Object.assign(m, { round: 1, phase: '', pen: 0, winner: -1 });
+      resetTimer(m, FORMATS[m.format]?.timer ?? m.timer.duration);
       break;
     }
     case 'timerSet': Object.assign(state.match.timer, { duration: Math.max(0, Math.min(7200, num(a.duration))), running: false, startedAt: 0, elapsed: 0 }); break;

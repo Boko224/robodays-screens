@@ -142,6 +142,34 @@ body.has-ticker .tx-bar { display: none; }
   flex: none; width: min(14vh, 8vw); aspect-ratio: 1; border-radius: 50%; background: var(--red); color: #fff;
   display: flex; align-items: center; justify-content: center; font-size: min(6vh, 3.4vw); font-weight: 900;
 }
+.mt-extra { display: flex; gap: 1.2vh; align-items: center; min-height: 3vh; }
+.mt-extra:empty { display: none; }
+.mt-extra .dot { width: 3.2vh; height: 3.2vh; border-radius: 50%; border: .5vh solid currentColor; color: var(--green); }
+.mt-extra .dot.on { background: currentColor; }
+.mt-side.win .mt-extra .dot { color: #fff; }
+.mt-extra .card { width: 2.6vh; height: 3.6vh; border-radius: .5vh; }
+.mt-extra .card.yellow { background: #facc15; }
+.mt-extra .card.red { background: var(--red); }
+.mt-side.lead { border-color: var(--green); }
+.mt-hint { font-size: 4vh; font-weight: 900; text-transform: uppercase; color: var(--red); min-height: 4.4vh; letter-spacing: .04em; }
+.mt-hint:empty { visibility: hidden; }
+/* rally: up to 4 robots side by side */
+.mt-grid { display: grid; gap: 2vw; width: 100%; }
+.mt-grid.n1 { grid-template-columns: 1fr; max-width: 50vw; }
+.mt-grid.n2 { grid-template-columns: repeat(2, 1fr); }
+.mt-grid.n3 { grid-template-columns: repeat(3, 1fr); }
+.mt-grid.n4 { grid-template-columns: repeat(4, 1fr); }
+.mt-grid .mt-name { font-size: min(6vh, 3vw); }
+.mt-grid .mt-score { font-size: min(16vh, 8vw); }
+/* timed: attempts */
+.mt-attempts { display: flex; gap: 1.6vw; flex-wrap: wrap; justify-content: center; }
+.mt-att { display: flex; flex-direction: column; align-items: center; padding: 1.2vh 2.4vw; border-radius: 1.6vh; background: var(--plum-tint); color: var(--plum); }
+.mt-att .k { font-size: 2.2vh; font-weight: 800; text-transform: uppercase; opacity: .7; }
+.mt-att .v { font-size: 4.4vh; font-weight: 900; font-variant-numeric: tabular-nums; }
+.mt-att.best { background: var(--green); color: #fff; }
+.mt-att.best .k::after { content: " · най-добро"; }
+.mt-att.dnf { opacity: .5; }
+.mt-wrap.solo { gap: 3.5vh; }
 .mt-label { font-size: 4vh; font-weight: 900; letter-spacing: .2em; text-transform: uppercase; color: #fff; background: var(--green); padding: 1vh 3vh; border-radius: 99px; }
 .solo-name { font-size: min(14vh, 8vw); }
 .mt-timer {

@@ -610,62 +610,131 @@
     if (!t) return 0;
     return t.elapsed + (t.running ? Date.now() + clockOffset - t.startedAt : 0);
   }
-  // countdown (duration > 0): m:ss, amber… red in the last 10 s, "over" at 0. Stopwatch (duration 0): m:ss.d
+  const matchCat = () => (state.categories || []).find((x) => x.id === state.match?.categoryId);
+  const fmtSec = (ms) => (ms / 1000).toFixed(2).replace('.', ',') + ' s';
+  const fmtPts = (n) => String(n).replace('.', ',');
+  // countdown (duration > 0): m:ss, red in the last 10 s, "over" at 0.
+  // Stopwatch (duration 0): m:ss.d; for timed categories turns red past the time limit (+ penalty seconds shown).
   function timerView() {
-    const t = state.match?.timer || { duration: 0 };
+    const m = state.match, t = m?.timer || { duration: 0 };
     const e = Math.max(0, matchElapsed());
     if (!t.duration) {
-      return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls: t.running ? 'run' : '' };
+      const lim = (matchCat()?.limit || 0) * 1000;
+      const cls = m?.format === 'timed' && lim && e >= lim ? 'over' : m?.format === 'timed' && lim && e >= lim - 30000 ? 'warn' : t.running ? 'run' : '';
+      return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls };
     }
     const left = Math.max(0, t.duration * 1000 - e);
     const s = Math.ceil(left / 1000);
     return { text: `${Math.floor(s / 60)}:${pad2(s % 60)}`, cls: left === 0 ? 'over' : left <= 10000 ? 'warn' : t.running ? 'run' : '' };
   }
+  // sumo: robots start 5 s after the signal → "ТРЪГВАТ СЛЕД 3" during the first seconds of a round
+  function hintText() {
+    const m = state.match;
+    if (m?.format === 'sumo' && m.timer.running) {
+      const e = matchElapsed();
+      if (e < 5000) return `Тръгват след ${Math.ceil((5000 - e) / 1000)}`;
+    }
+    if (m?.format === 'timed' && m.pen) return `+${m.pen} s наказание`;
+    return '';
+  }
   function matchCategory() {
-    const c = (state.categories || []).find((x) => x.id === state.match?.categoryId);
+    const c = matchCat();
     return c ? c.name + (c.group ? ` (${c.group})` : '') : '';
   }
+  function matchChips(m) {
+    const extra = {
+      sumo: `Рунд ${m.round}`,
+      timed: `Опит ${m.round} / 3`,
+      football: { overtime: 'Продължение · златен гол', penalties: 'Дузпи' }[m.phase],
+      rally: m.phase === 'replay' ? 'Преиграване 1:00' : '',
+    }[m.format];
+    return [m.stage && ['group', m.stage], extra && ['mode', extra], ['live', 'НА ЖИВО']];
+  }
 
+  // one screen per format (see FORMATS in server.js)
   function renderMatch(entry) {
     const m = state.match, layer = entry.layer;
-    setHeader(layer, matchCategory() || 'Мач', [m.round && ['group', m.round], ['live', 'НА ЖИВО']]);
+    setHeader(layer, matchCategory() || 'Мач', matchChips(m));
     const body = layer.querySelector('.board-body');
-    const solo = !m.b.name.trim();
-    const key = solo ? 'solo' : 'vs';
+    const fmt = m.format || 'sumo';
+    const named = m.players.map((p, i) => ({ ...p, i })).filter((p) => fmt !== 'rally' || p.name.trim());
+    const layout = fmt === 'sumo' || fmt === 'football' ? 'duel' : fmt === 'rally' ? 'rally' : 'solo';
+    const key = layout + ':' + named.length;
     if (body.dataset.key !== key) {
       body.dataset.key = key;
-      const wrap = el('div', 'mt-wrap ' + key);
-      if (solo) {
-        wrap.append(el('div', 'mt-label', 'На старт'), el('div', 'mt-name solo-name'), el('div', 'mt-score solo-score'));
-      } else {
-        const side = (s) => { const d = el('div', 'mt-side ' + s); d.append(el('div', 'mt-name'), el('div', 'mt-score')); return d; };
+      const wrap = el('div', 'mt-wrap ' + layout);
+      const card = (cls) => { const d = el('div', 'mt-side ' + cls); d.append(el('div', 'mt-name'), el('div', 'mt-score'), el('div', 'mt-extra')); return d; };
+      if (layout === 'duel') {
         const row = el('div', 'mt-row');
-        row.append(side('a'), el('div', 'mt-vs', 'VS'), side('b'));
+        row.append(card('p0'), el('div', 'mt-vs', 'VS'), card('p1'));
         wrap.append(row);
+      } else if (layout === 'rally') {
+        const grid = el('div', 'mt-grid n' + Math.max(1, named.length));
+        named.forEach((p, k) => grid.append(card('p' + k)));
+        if (!named.length) grid.append(el('div', 'empty', 'Въведи участниците'));
+        wrap.append(grid);
+      } else {
+        wrap.append(el('div', 'mt-label'), el('div', 'mt-name solo-name'), el('div', 'mt-attempts'));
       }
-      wrap.append(el('div', 'mt-timer js-timer'));
+      wrap.append(el('div', 'mt-hint js-hint'), el('div', 'mt-timer js-timer'));
       body.replaceChildren(wrap);
     }
     const wrap = body.firstChild;
     wrap.classList.toggle('no-score', !m.showScore);
-    if (solo) {
-      wrap.querySelector('.solo-name').textContent = m.a.name || '—';
-      wrap.querySelector('.solo-score').textContent = m.a.score;
+    const bump = (elm, text) => {
+      if (elm.textContent === text) return;
+      const had = elm.textContent !== '';
+      elm.textContent = text;
+      if (had) elm.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 600, easing: 'ease-out' });
+    };
+
+    if (layout === 'solo') {
+      const p = m.players[0] || { name: '', attempts: [] };
+      wrap.querySelector('.mt-label').textContent = fmt === 'jury' ? 'Презентира' : 'На старт';
+      wrap.querySelector('.solo-name').textContent = p.name || '—';
+      const box = wrap.querySelector('.mt-attempts');
+      const done = (p.attempts || []).filter((x) => !x.dnf && x.ms != null).map((x) => x.ms);
+      const best = done.length ? Math.min(...done) : null;
+      box.replaceChildren(...(fmt === 'timed' ? (p.attempts || []).map((x, i) => {
+        const c = el('div', 'mt-att' + (x.dnf ? ' dnf' : x.ms === best ? ' best' : ''));
+        c.append(el('span', 'k', `Опит ${i + 1}`), el('span', 'v', x.dnf ? 'Не финишира' : fmtSec(x.ms) + (x.pen ? ` (+${x.pen})` : '')));
+        return c;
+      }) : []));
     } else {
-      for (const s of ['a', 'b']) {
-        const d = wrap.querySelector('.mt-side.' + s);
-        d.querySelector('.mt-name').textContent = (m.winner === s ? '🏆 ' : '') + (m[s].name || '—');
-        const sc = d.querySelector('.mt-score');
-        if (sc.textContent !== String(m[s].score)) {
-          const had = sc.textContent !== '';
-          sc.textContent = m[s].score;
-          if (had) sc.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 600, easing: 'ease-out' });
-        }
-        d.classList.toggle('win', m.winner === s);
-        d.classList.toggle('lose', !!m.winner && m.winner !== s);
+      named.forEach((p, k) => {
+        const d = wrap.querySelector('.mt-side.p' + k);
+        if (!d) return;
+        d.querySelector('.mt-name').textContent = (m.winner === p.i ? '🏆 ' : '') + (p.name || '—');
+        bump(d.querySelector('.mt-score'), fmtPts(p.score));
+        const extra = d.querySelector('.mt-extra');
+        if (fmt === 'sumo') {
+          // won rounds as dots ● ○ (2 needed)
+          extra.replaceChildren(...[0, 1].map((n) => el('span', 'dot' + (p.score > n ? ' on' : ''))));
+        } else if (fmt === 'football') {
+          extra.replaceChildren(
+            ...Array.from({ length: p.yellow || 0 }, () => el('span', 'card yellow')),
+            ...Array.from({ length: p.red || 0 }, () => el('span', 'card red')));
+        } else extra.replaceChildren();
+        d.classList.toggle('win', m.winner === p.i);
+        d.classList.toggle('lose', m.winner >= 0 && m.winner !== p.i);
+      });
+      // rally: highlight the leader while no winner is set
+      if (fmt === 'rally' && m.winner < 0 && named.length > 1) {
+        const top = Math.max(...named.map((p) => p.score));
+        named.forEach((p, k) => wrap.querySelector('.mt-side.p' + k)?.classList.toggle('lead', top > 0 && p.score === top));
       }
     }
     updateLive();
+  }
+  // one-line summary for the caption over the camera
+  function matchSummary(m) {
+    const ps = m.players.filter((p) => p.name.trim());
+    const w = (p) => (m.winner >= 0 && m.players[m.winner] === p ? '🏆 ' : '');
+    if (m.format === 'sumo' || m.format === 'football') return null; // duel layout
+    if (m.format === 'rally') return ps.map((p) => `${w(p)}${p.name} ${fmtPts(p.score)}`).join('   ·   ');
+    const p = m.players[0];
+    if (!p?.name) return '';
+    return m.format === 'timed' ? `${p.name} · опит ${m.round}/3` : `Презентира: ${p.name}`;
   }
 
   // ---------- overlays: camera caption, announcement, countdown ----------
@@ -679,16 +748,22 @@
     const tgt = target();
     const item = tgt && itemById(tgt.id);
     // TV-style caption over the live camera
-    const showBar = previewMode !== 'next' && item?.type === 'camera' && m?.overlay && !!(m.a.name || m.b.name);
-    matchbar.classList.toggle('on', showBar);
-    document.body.classList.toggle('has-matchbar', showBar); // moves the countdown chip out of the caption's way
+    const showBar = previewMode !== 'next' && item?.type === 'camera' && m?.overlay && m.players?.some((p) => p.name.trim());
+    matchbar.classList.toggle('on', !!showBar);
+    document.body.classList.toggle('has-matchbar', !!showBar); // moves the countdown chip out of the caption's way
     if (showBar) {
-      const solo = !m.b.name.trim();
+      const summary = matchSummary(m);
+      const solo = summary !== null;
       matchbar.classList.toggle('solo', solo);
-      matchbar.querySelector('.mb-cat').textContent = [matchCategory(), m.round].filter(Boolean).join(' · ') || 'НА ЖИВО';
-      matchbar.querySelector('.mb-a').textContent = (m.winner === 'a' ? '🏆 ' : '') + (m.a.name || '—');
-      matchbar.querySelector('.mb-b').textContent = solo ? '' : (m.winner === 'b' ? '🏆 ' : '') + (m.b.name || '—');
-      matchbar.querySelector('.mb-score').textContent = m.showScore && !solo ? `${m.a.score} : ${m.b.score}` : solo ? '' : 'vs';
+      matchbar.querySelector('.mb-cat').textContent = [matchCategory(), m.stage].filter(Boolean).join(' · ') || 'НА ЖИВО';
+      if (solo) {
+        matchbar.querySelector('.mb-a').textContent = summary;
+      } else {
+        const [p0, p1] = m.players;
+        matchbar.querySelector('.mb-a').textContent = (m.winner === 0 ? '🏆 ' : '') + (p0.name || '—');
+        matchbar.querySelector('.mb-b').textContent = (m.winner === 1 ? '🏆 ' : '') + (p1.name || '—');
+        matchbar.querySelector('.mb-score').textContent = m.showScore ? `${p0.score} : ${p1.score}` : 'vs';
+      }
     }
     // announcement over everything
     const an = state.announce;
@@ -709,6 +784,10 @@
     for (const el of document.querySelectorAll('.js-timer')) {
       if (el.textContent !== tv.text) el.textContent = tv.text;
       if (el.dataset.state !== tv.cls) el.dataset.state = tv.cls;
+    }
+    if (state.match) {
+      const hint = hintText();
+      for (const el of document.querySelectorAll('.js-hint')) if (el.textContent !== hint) el.textContent = hint;
     }
     const cd = state.countdown;
     const left = cd ? cd.target - now() : 0;

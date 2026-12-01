@@ -251,69 +251,152 @@
     fill();
   }
 
-  // ---------- live match ----------
-  const ROUNDS = ['Квалификации', '1/8 финал', '1/4 финал', 'Полуфинал', 'Малък финал', 'Финал', 'Опит 1', 'Опит 2', 'Опит 3'];
+  // ---------- live match (formats follow the RoboDays '27 regulations) ----------
+  const FMT = {
+    sumo: { label: 'Сумо — битка до 2 спечелени рунда, рунд 3:00', stages: ['Групова фаза', '1/8 финал', '1/4 финал', 'Полуфинал', 'Малък финал', 'Финал'], timers: [[180, '3:00']], unit: 'рунда' },
+    football: { label: 'Футбол — голове, 3:00 игрово време (спирай при гол)', stages: ['Групова фаза', '1/8 финал', '1/4 финал', 'Полуфинал', 'Малък финал', 'Финал'], timers: [[180, '3:00'], [120, '2:00']], unit: 'гола' },
+    timed: { label: 'На време — 3 опита, брои се най-доброто', stages: ['Квалификации', 'Финал'], timers: [[0, '⏱ Хронометър']] },
+    rally: { label: 'Рали — до 4 робота, 3:00, точки за обиколки', stages: ['Рунд 1', 'Рунд 2', 'Рунд 3', 'Полуфинал', 'Финал'], timers: [[180, '3:00'], [60, '1:00']] },
+    jury: { label: 'Жури — презентация на проекта', stages: ['Хардуерни проекти', 'Софтуерни проекти'], timers: [[0, '⏱ Хронометър'], [300, '5:00'], [600, '10:00']] },
+  };
   const pad2 = (n) => String(n).padStart(2, '0');
+  const pts = (n) => String(n).replace('.', ',');
   function timerText() {
     const t = state.match.timer;
     const e = Math.max(0, t.elapsed + (t.running ? Date.now() + clockOffset - t.startedAt : 0));
-    if (!t.duration) return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls: '' };
+    if (!t.duration) {
+      const lim = (state.categories.find((c) => c.id === state.match.categoryId)?.limit || 0) * 1000;
+      const cls = state.match.format === 'timed' && lim && e >= lim ? 'over' : '';
+      return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls };
+    }
     const left = Math.max(0, t.duration * 1000 - e), s = Math.ceil(left / 1000);
     return { text: `${Math.floor(s / 60)}:${pad2(s % 60)}`, cls: left === 0 ? 'over' : left <= 10000 ? 'warn' : '' };
   }
   async function showMatchNow() {
-    let it = state.playlist.find((i) => i.type === 'match');
+    const it = state.playlist.find((i) => i.type === 'match');
     const id = it ? it.id : (await api('addItem', { item: { type: 'match', title: 'Мач на живо', enabled: false } })).id;
     api('play', { id });
   }
   function callToRing() {
     const m = state.match;
     const cat = state.categories.find((c) => c.id === m.categoryId);
-    const who = [m.a.name, m.b.name].map((s) => s.trim()).filter(Boolean);
+    const who = m.players.map((p) => p.name.trim()).filter(Boolean);
     if (!who.length) return alert('Първо въведи участниците.');
-    const head = [cat?.name, m.round].filter(Boolean).join(' · ');
-    const text = (head ? head + '\n' : '') + who.join(' и ') + (who.length > 1 ? ' — явете се на ринга!' : ' — ела на старта!');
-    api('announce', { text, seconds: 30 });
+    const head = [cat?.name, m.stage].filter(Boolean).join(' · ');
+    const list = who.length > 1 ? who.slice(0, -1).join(', ') + ' и ' + who[who.length - 1] : who[0];
+    const where = m.format === 'timed' || m.format === 'rally' ? 'на старта' : m.format === 'jury' ? 'при журито' : 'на ринга';
+    api('announce', { text: (head ? head + '\n' : '') + list + ` — явете се ${where}!`, seconds: 30 });
+  }
+  async function recordResult() {
+    const r = await api('matchRecord');
+    alert('Записано в класирането: ' + r.note);
   }
 
   function renderMatch(root) {
     const m = state.match;
+    const fmt = FMT[m.format] ? m.format : 'sumo';
+    const F = FMT[fmt];
     const cat = state.categories.find((c) => c.id === m.categoryId);
     const names = cat ? cat.rows.map((r) => r.name) : [];
     const set = (patch) => api('matchSet', { patch });
-    const side = (s, ph) => h('div', { class: 'mt-side' + (m.winner === s ? ' win' : '') },
-      h('input', { class: 'grow', value: m[s].name, list: 'mtNames', placeholder: ph, onchange: (e) => set({ [s]: e.target.value }) }),
-      h('div', { class: 'score' },
-        h('button', { class: 'icon sm', onclick: () => api('matchScore', { side: s, delta: -1 }) }, '−'),
-        h('b', {}, m[s].score),
-        h('button', { class: 'icon sm', onclick: () => api('matchScore', { side: s, delta: 1 }) }, '+')),
-      h('button', { class: 'sm' + (m.winner === s ? ' on' : ''), title: 'Отбележи победител', onclick: () => api('matchWinner', { side: m.winner === s ? '' : s }) }, '🏆'));
+    const nameInput = (i, ph) => h('input', { class: 'grow', value: m.players[i]?.name || '', list: 'mtNames', placeholder: ph, onchange: (e) => api('matchName', { i, name: e.target.value }) });
+    const winBtn = (i) => h('button', { class: 'sm' + (m.winner === i ? ' on' : ''), title: 'Отбележи победител', onclick: () => api('matchWinner', { i: m.winner === i ? -1 : i }) }, '🏆');
     const t = m.timer;
+
+    // competitors, by format
+    let players;
+    if (fmt === 'sumo' || fmt === 'football') {
+      const side = (i, ph) => {
+        const p = m.players[i] || {};
+        return h('div', { class: 'mt-side' + (m.winner === i ? ' win' : '') },
+          nameInput(i, ph),
+          h('div', { class: 'score' },
+            h('button', { class: 'icon sm', onclick: () => api('matchScore', { i, delta: -1 }) }, '−'),
+            h('b', {}, p.score ?? 0), h('span', { class: 'muted' }, F.unit),
+            h('button', { class: 'icon sm', onclick: () => api('matchScore', { i, delta: 1 }) }, '+')),
+          h('div', { class: 'inline', style: 'margin:0' },
+            winBtn(i),
+            fmt === 'football' && [
+              h('button', { class: 'sm', title: 'Жълт картон (десен клик: махни)', onclick: () => api('matchCard', { i, color: 'yellow', delta: 1 }), oncontextmenu: (e) => { e.preventDefault(); api('matchCard', { i, color: 'yellow', delta: -1 }); } }, `🟨 ${p.yellow || 0}`),
+              h('button', { class: 'sm', title: 'Червен картон (десен клик: махни)', onclick: () => api('matchCard', { i, color: 'red', delta: 1 }), oncontextmenu: (e) => { e.preventDefault(); api('matchCard', { i, color: 'red', delta: -1 }); } }, `🟥 ${p.red || 0}`),
+            ]));
+      };
+      players = h('div', { class: 'mt-sides' }, side(0, 'Участник 1'), h('span', { class: 'vs' }, 'VS'), side(1, 'Участник 2'));
+    } else if (fmt === 'rally') {
+      players = h('div', { class: 'list', style: 'margin:6px 0 12px' }, m.players.map((p, i) => h('div', { class: 'row' + (m.winner === i ? ' current' : '') },
+        h('span', { class: 'muted' }, i + 1 + '.'),
+        nameInput(i, i ? `Робот ${i + 1} (по желание)` : 'Робот 1'),
+        h('b', { class: 'rally-pts' }, pts(p.score)),
+        h('button', { class: 'sm', title: 'Обиколка', onclick: () => api('matchScore', { i, delta: 1 }) }, '+1'),
+        h('button', { class: 'sm', title: 'Стартова линия в обратна посока / намеса', onclick: () => api('matchScore', { i, delta: -1 }) }, '−1'),
+        h('button', { class: 'sm', title: 'Съборено препятствие', onclick: () => api('matchScore', { i, delta: -0.5 }) }, '−0,5'),
+        winBtn(i))));
+    } else {
+      const p = m.players[0] || { attempts: [] };
+      players = h('div', { style: 'margin:6px 0 12px' },
+        h('div', { class: 'inline' }, nameInput(0, fmt === 'jury' ? 'Проект / участник' : 'Робот на старт')),
+        fmt === 'timed' ? h('div', { class: 'list' },
+          (p.attempts || []).map((x, k) => h('div', { class: 'row' },
+            h('span', { class: 'badge' }, `Опит ${k + 1}`),
+            h('div', { class: 'grow' }, x.dnf ? 'Не финишира' : `${(x.ms / 1000).toFixed(2)} s` + (x.pen ? ` (вкл. +${x.pen} s)` : '')),
+            h('button', { class: 'icon sm', onclick: () => api('attemptRemove', { index: k }) }, '✕'))),
+          !(p.attempts || []).length ? h('div', { class: 'muted' }, 'Още няма опити.') : '') : '');
+    }
+
+    // format-specific round controls
+    let roundRow = '';
+    if (fmt === 'sumo') {
+      roundRow = h('div', { class: 'inline' },
+        h('b', {}, `Рунд ${m.round}`),
+        h('button', { class: 'sm', onclick: () => api('matchRound', { delta: 1 }) }, '⏭ Следващ рунд (нов таймер 3:00)'),
+        h('span', { class: 'muted' }, 'Роботите тръгват 5 сек след „Старт“ — на екрана се отброява.'));
+    } else if (fmt === 'football') {
+      roundRow = h('div', { class: 'inline' },
+        select([['', 'Редовно време 3:00'], ['overtime', 'Продължение 2:00 — златен гол'], ['penalties', 'Дузпи']], m.phase, (e) => api('matchPhase', { phase: e.target.value })),
+        h('span', { class: 'muted' }, 'При гол натисни ⏸ — времето е чисто игрово.'));
+    } else if (fmt === 'rally') {
+      roundRow = h('div', { class: 'inline' },
+        h('button', { class: 'sm' + (m.phase === 'replay' ? ' on' : ''), onclick: () => api('matchPhase', { phase: m.phase === 'replay' ? '' : 'replay' }) }, m.phase === 'replay' ? 'Преиграване 1:00 ✓' : '↻ Преиграване 1:00 (при равенство)'));
+    } else if (fmt === 'timed') {
+      roundRow = h('div', { class: 'inline' },
+        h('b', {}, `Опит ${m.round} / 3`),
+        h('button', { class: 'sm primary', onclick: () => api('attemptFinish', { dnf: false }) }, '🏁 Финиш — запиши времето'),
+        h('button', { class: 'sm', onclick: () => api('attemptFinish', { dnf: true }) }, '✕ Не финишира'),
+        cat?.penalty ? h('button', { class: 'sm', onclick: () => api('attemptPenalty', { delta: 1 }) }, `+${cat.penalty} s намеса` + (m.pen ? ` (${m.pen})` : '')) : '',
+        h('button', { class: 'sm', onclick: () => api('matchRound', { delta: 1 }) }, '⏭ Следващ опит'),
+        cat?.limit ? h('span', { class: 'muted' }, `Лимит ${Math.round(cat.limit / 60)} мин`) : '');
+    }
+
     const custom = h('input', { type: 'number', min: 0, class: 'num', placeholder: 'сек', title: 'Собствено време в секунди' });
     custom.addEventListener('change', () => custom.value !== '' && api('timerSet', { duration: custom.value }));
 
     root.replaceChildren(
       h('datalist', { id: 'mtNames' }, names.map((n) => h('option', { value: n }))),
-      h('datalist', { id: 'mtRounds' }, ROUNDS.map((r) => h('option', { value: r }))),
+      h('datalist', { id: 'mtStages' }, F.stages.map((r) => h('option', { value: r }))),
       h('div', { class: 'inline' },
         select([['', '— категория —'], ...state.categories.map((c) => [c.id, catLabel(c)])], m.categoryId, (e) => set({ categoryId: e.target.value })),
-        h('input', { class: 'grow', value: m.round, list: 'mtRounds', placeholder: 'Рунд (напр. Финал)', onchange: (e) => set({ round: e.target.value }) })),
-      h('div', { class: 'chips' }, ROUNDS.map((r) => h('button', { class: 'tab' + (m.round === r ? ' active' : ''), onclick: () => set({ round: r }) }, r))),
+        h('input', { class: 'grow', value: m.stage, list: 'mtStages', placeholder: 'Етап (напр. Финал)', onchange: (e) => set({ stage: e.target.value }) })),
+      h('div', { class: 'muted', style: 'margin:-4px 0 8px' }, '📘 ' + F.label),
+      h('div', { class: 'chips' }, F.stages.map((r) => h('button', { class: 'tab' + (m.stage === r ? ' active' : ''), onclick: () => set({ stage: r }) }, r))),
       cat && !names.length ? h('div', { class: 'muted' }, 'В тази категория още няма участници — пиши имената ръчно или ги добави в „Класиране“.') : '',
-      h('div', { class: 'mt-sides' }, side('a', 'Участник 1'), h('span', { class: 'vs' }, 'VS'), side('b', 'Участник 2 (празно = сам на старт)')),
-      h('div', { class: 'mt-timer-row' },
+      players,
+      roundRow,
+      h('div', { class: 'mt-timer-row', style: 'margin-top:10px' },
         h('span', { class: 'ctl-timer', id: 'ctlTimer' }, timerText().text),
         h('button', { class: t.running ? 'warn' : 'primary', onclick: () => api(t.running ? 'timerPause' : 'timerStart') }, t.running ? '⏸ Пауза' : '▶ Старт'),
         h('button', { onclick: () => api('timerReset') }, '↺ Нулирай'),
-        [[60, '1:00'], [120, '2:00'], [180, '3:00'], [0, '⏱ Хронометър']].map(([d, l]) =>
-          h('button', { class: 'sm' + (t.duration === d ? ' on' : ''), onclick: () => api('timerSet', { duration: d }) }, l)),
+        F.timers.map(([d, l]) => h('button', { class: 'sm' + (t.duration === d ? ' on' : ''), onclick: () => api('timerSet', { duration: d }) }, l)),
         custom),
       h('div', { class: 'inline', style: 'margin-top:10px' },
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: m.showScore, onchange: (e) => set({ showScore: e.target.checked }) }), 'Покажи резултат'),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: m.overlay, onchange: (e) => set({ overlay: e.target.checked }) }), 'Надпис върху камерата на живо')),
       h('div', { class: 'btns' },
         h('button', { class: 'primary', onclick: showMatchNow }, '▶ Покажи мача на екрана'),
-        h('button', { onclick: callToRing }, '📣 Извикай ги на ринга'),
+        h('button', { onclick: callToRing }, '📣 Извикай ги'),
+        cat && fmt !== 'jury' ? h('button', {
+          title: { football: 'Групова фаза: победа +3, равенство +1', sumo: 'Победителят получава +1 победа', rally: 'Точките от рунда се добавят', timed: 'Най-доброто време се записва, ако е по-добро' }[fmt],
+          onclick: recordResult,
+        }, '📝 Запиши в класирането') : '',
         h('button', { onclick: () => api('matchNext') }, '⏭ Следващ мач (изчисти)')));
   }
 
@@ -505,6 +588,8 @@
         h('input', { value: c.group, placeholder: 'възрастова група', list: 'groups', style: 'width:150px', onchange: (e) => api('catUpdate', { id: c.id, group: e.target.value }) }),
         groupList,
         select([['points', 'Точки (повече = по-добре)'], ['time', 'Време (по-малко = по-добре)']], c.mode, (e) => api('catUpdate', { id: c.id, mode: e.target.value })),
+        select([['sumo', 'Мач: сумо'], ['football', 'Мач: футбол'], ['timed', 'Мач: на време'], ['rally', 'Мач: рали'], ['jury', 'Мач: жури']], c.format || 'sumo',
+          (e) => api('catUpdate', { id: c.id, format: e.target.value })),
         h('button', { class: 'primary', onclick: () => showNow('leaderboard', 'categoryId', c.id, 'Класиране: ' + catLabel(c)) }, '📊 Покажи сега')),
       h('div', { class: 'list' }, c.rows.length ? c.rows.map((r) => h('div', { class: 'row lb-row' },
         h('span', { class: 'rank' }, rk.get(r.id) ?? '–'),
