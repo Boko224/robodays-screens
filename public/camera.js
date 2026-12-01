@@ -12,7 +12,7 @@
   const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
   let pingTimer = null;
 
-  let pin = localStorage.getItem('pin') || '';
+  let pin = localStorage.getItem('camPin') || ''; // camera PIN (only allows streaming)
   let stream = null, live = false, abort = null, wakeLock = null, state = null;
   const pcs = new Map(); // session id → RTCPeerConnection (one per display)
 
@@ -20,7 +20,7 @@
   $('quality').value = localStorage.getItem('camQuality') || '720';
 
   fetch('/api/auth', { headers: { 'X-Pin': pin } }).then((r) => r.json()).then((a) => {
-    if (a.required && !a.ok) { $('pinRow').hidden = false; }
+    if (a.cameraRequired && !a.cameraOk) { $('pinRow').hidden = false; }
   });
 
   // ---------- capture ----------
@@ -140,7 +140,7 @@
 
   async function startLive() {
     $('err').textContent = '';
-    if (!$('pinRow').hidden) { pin = $('pin').value.trim(); localStorage.setItem('pin', pin); }
+    if (!$('pinRow').hidden) { pin = $('pin').value.trim(); localStorage.setItem('camPin', pin); }
     localStorage.setItem('camName', $('name').value.trim());
     localStorage.setItem('camQuality', $('quality').value);
     if (!TEST && !window.isSecureContext) {

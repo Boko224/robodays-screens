@@ -57,9 +57,34 @@
   }
   function askPin() {
     const p = prompt('Въведи PIN за управление:');
-    if (p !== null) { pin = p; localStorage.setItem('pin', p); }
+    if (p !== null) { pin = p; localStorage.setItem('pin', p); loadPins(); }
   }
-  fetch('/api/auth', { headers: { 'X-Pin': pin } }).then((r) => r.json()).then((a) => { if (a.required && !a.ok) askPin(); });
+  fetch('/api/auth', { headers: { 'X-Pin': pin } }).then((r) => r.json()).then((a) => { if (a.required && !a.ok) askPin(); loadPins(); });
+
+  // PINs to hand out (judges, camera phones) — the server only gives them with the main PIN
+  let pins = null;
+  async function loadPins() {
+    const r = await fetch('/api/pins', { headers: { 'X-Pin': pin } }).catch(() => null);
+    pins = r && r.ok ? await r.json() : null;
+    if (state) render();
+  }
+  function pinLine(label, value) {
+    if (!pins) return h('div', { class: 'muted' }, `${label}: въведи главния PIN, за да се покаже`);
+    if (!pins.protected) return h('div', { class: 'muted' }, `${label}: няма (сървърът е пуснат без PIN — всеки в мрежата има достъп)`);
+    return h('div', { class: 'pin-line' }, `${label}: `, h('b', { class: 'pin' }, value),
+      h('button', { class: 'sm', onclick: () => navigator.clipboard?.writeText(value).then(() => toastMsg('PIN-ът е копиран')) }, '📋'));
+  }
+  function linkLine(path) {
+    const url = location.origin + path;
+    return h('div', { class: 'pin-line' }, 'Линк: ', h('a', { class: 'link', href: path, target: '_blank' }, url),
+      h('button', { class: 'sm', onclick: () => navigator.clipboard?.writeText(url).then(() => toastMsg('Линкът е копиран')) }, '📋'));
+  }
+  function toastMsg(text) {
+    let t = document.getElementById('toast');
+    if (!t) { t = h('div', { id: 'toast', class: 'toast' }); document.body.append(t); }
+    t.textContent = text; t.classList.add('on');
+    clearTimeout(toastMsg.timer); toastMsg.timer = setTimeout(() => t.classList.remove('on'), 1500);
+  }
 
   async function loadMedia() {
     media = await fetch('/api/media').then((r) => r.json()).catch(() => []);
@@ -94,6 +119,7 @@
     section('playlist', renderPlaylist);
     section('queue', renderQueue);
     section('cameras', renderCameras);
+    section('judges', renderJudges);
     section('match', renderMatch);
     section('announce', renderAnnounce);
     section('countdown', renderCountdown);
@@ -559,8 +585,10 @@
     const url = location.origin + '/camera';
     const cams = state.cameras || [];
     root.replaceChildren(
-      h('div', { class: 'muted', style: 'margin-bottom:10px' }, 'На телефона отвори ', h('a', { href: '/camera', target: '_blank', class: 'link' }, url),
-        location.protocol === 'https:' || location.hostname === 'localhost' ? '' : ' — камерата иска https:// (онлайн адреса).'),
+      h('div', { class: 'access' },
+        linkLine('/camera'),
+        pinLine('PIN за камерите', pins?.cameraPin),
+        location.protocol === 'https:' || location.hostname === 'localhost' ? '' : h('div', { class: 'muted' }, 'Камерата иска https:// — отвори онлайн адреса (' + url + ' няма да даде камера).')),
       cams.length
         ? h('div', { class: 'list' }, cams.map((c) => {
           const cur = state.current && byId(state.current.id);
@@ -577,6 +605,26 @@
         }))
         : h('div', { class: 'empty' }, 'Няма свързани камери.'),
       h('div', { class: 'muted', style: 'margin-top:10px' }, 'Телефонът и компютърът с дисплея трябва да са на една и съща мрежа.'));
+  }
+
+  // ---------- judges ----------
+  function renderJudges(root) {
+    // latest results entered from /judge (each row remembers who changed it)
+    const recent = state.categories.flatMap((c) => c.rows.filter((r) => r.by).map((r) => ({ c, r })))
+      .sort((a, b) => b.r.by.at - a.r.by.at).slice(0, 6);
+    const fmt = (c, r) => (c.mode === 'time' ? (r.score > 0 ? r.score.toFixed(2) + ' s' : '—') : String(r.score ?? 0).replace('.', ','));
+    root.replaceChildren(
+      h('div', { class: 'access' },
+        linkLine('/judge'),
+        pinLine('PIN за съдии', pins?.judgePin),
+        h('div', { class: 'muted' }, 'Със съдийския PIN може само да се въвеждат резултати — не и да се управляват екраните.')),
+      h('h2', { class: 'mt' }, 'Последни въвеждания'),
+      recent.length
+        ? h('div', { class: 'list' }, recent.map(({ c, r }) => h('div', { class: 'row' },
+          h('span', { class: 'badge' }, c.name.slice(0, 14)),
+          h('div', { class: 'grow' }, h('div', {}, r.name), h('div', { class: 'sub' }, `⚖️ ${r.by.name} · ${new Date(r.by.at).toLocaleTimeString('bg', { hour: '2-digit', minute: '2-digit' })}`)),
+          h('b', {}, fmt(c, r)))))
+        : h('div', { class: 'empty' }, 'Още никой съдия не е въвел резултат.'));
   }
 
   // ---------- queue ----------

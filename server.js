@@ -14,6 +14,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const PIN = process.env.PIN || '';
 // Judges get their own PIN: they can only enter results, not control the screens.
 const JUDGE_PIN = process.env.JUDGE_PIN || '';
+// Phones that stream a live camera get their own PIN too: they can only stream.
+const CAMERA_PIN = process.env.CAMERA_PIN || '';
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MEDIA_DIR = path.join(ROOT, 'media');
@@ -682,6 +684,7 @@ function safeJoin(base, rel) {
 const authed = (req) => !PIN || req.headers['x-pin'] === PIN;
 // judges: their own PIN; without one configured, the main PIN (or nothing locally) works
 const judgeAuthed = (req) => authed(req) || (!!JUDGE_PIN && req.headers['x-judge-pin'] === JUDGE_PIN) || (!JUDGE_PIN && !PIN);
+const cameraAuthed = (req) => authed(req) || (!!CAMERA_PIN && req.headers['x-pin'] === CAMERA_PIN);
 
 function sendJson(res, status, obj) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
@@ -744,7 +747,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/events') {
       const role = ['display', 'camera'].includes(url.searchParams.get('role')) ? url.searchParams.get('role') : 'control';
       // A camera can put itself on the big screen, so it needs the PIN (sent as a header).
-      if (role === 'camera' && !authed(req)) return sendJson(res, 401, { error: 'PIN required' });
+      if (role === 'camera' && !cameraAuthed(req)) return sendJson(res, 401, { error: 'PIN required' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       const client = {
         res, role,
@@ -778,8 +781,17 @@ const server = http.createServer(async (req, res) => {
       const ok = relaySignal(cleanId(body.to), { from: cleanId(body.from), data: body.data });
       return sendJson(res, 200, { ok }); // ok:false = that peer has already left (normal on disconnect)
     }
+    if (p === '/api/pins') {
+      // only for the control panel (main PIN): the PINs to hand out to judges and camera phones
+      if (!authed(req)) return sendJson(res, 401, { error: 'PIN required' });
+      return sendJson(res, 200, { protected: !!PIN, judgePin: JUDGE_PIN || PIN, cameraPin: CAMERA_PIN || PIN });
+    }
     if (p === '/api/auth') {
-      return sendJson(res, 200, { required: !!PIN, ok: authed(req), judgeRequired: !!(JUDGE_PIN || PIN), judgeOk: judgeAuthed(req) });
+      return sendJson(res, 200, {
+        required: !!PIN, ok: authed(req),
+        judgeRequired: !!(JUDGE_PIN || PIN), judgeOk: judgeAuthed(req),
+        cameraRequired: !!(CAMERA_PIN || PIN), cameraOk: cameraAuthed(req),
+      });
     }
     if (p === '/api/media' && req.method === 'GET') return sendJson(res, 200, listMedia());
     if (p === '/api/action' && req.method === 'POST') {
