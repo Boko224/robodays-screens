@@ -5,8 +5,15 @@
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const TEST = params.has('test'); // ?test → generated picture instead of a real camera
-  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-  const peer = 'cam-' + Math.random().toString(36).slice(2, 10);
+  // Same id for this tab even after a network change or reload, so the server replaces the old entry.
+  const peer = sessionStorage.getItem('camPeer') || 'cam-' + Math.random().toString(36).slice(2, 10);
+  sessionStorage.setItem('camPeer', peer);
+  let ice = null; // ICE servers (STUN + TURN) from the server
+  async function getIce() {
+    if (!ice) ice = await fetch('/api/ice').then((r) => r.json()).then((j) => ({ iceServers: j.iceServers })).catch(() => null);
+    return ice || { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  }
+  let pingTimer = null;
 
   let pin = localStorage.getItem('pin') || '';
   let stream = null, live = false, abort = null, wakeLock = null, state = null;
@@ -23,14 +30,14 @@
   function testStream() {
     const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
     const ctx = c.getContext('2d'); const t0 = performance.now();
-    (function draw() {
+    // setInterval (not requestAnimationFrame) so frames keep coming even in a background tab
+    setInterval(() => {
       const t = (performance.now() - t0) / 1000;
       ctx.fillStyle = '#008662'; ctx.fillRect(0, 0, 1280, 720);
       ctx.fillStyle = '#391c34'; ctx.beginPath(); ctx.arc(640 + Math.sin(t) * 400, 360, 120, 0, 7); ctx.fill();
       ctx.fillStyle = '#fff'; ctx.font = 'bold 72px sans-serif'; ctx.fillText('ТЕСТ КАМЕРА', 60, 110);
       ctx.font = '48px monospace'; ctx.fillText(new Date().toLocaleTimeString('bg'), 60, 660);
-      requestAnimationFrame(draw);
-    })();
+    }, 1000 / 30);
     return c.captureStream(30);
   }
 
@@ -79,7 +86,11 @@
           }
           if (!data) continue;
           if (event === 'signal') onSignal(JSON.parse(data));
-          else { state = JSON.parse(data); updateOnAir(); }
+          else if (event === 'kicked') {
+            stopLive();
+            $('err').textContent = 'Камерата беше премахната от управлението.';
+            return;
+          } else { state = JSON.parse(data); updateOnAir(); }
         }
       }
     } catch (e) {
@@ -96,7 +107,7 @@
     if (!data || !stream) return;
     if (data.type === 'offer') {
       pcs.get(data.sid)?.close();
-      const pc = new RTCPeerConnection(ICE);
+      const pc = new RTCPeerConnection(await getIce());
       pcs.set(data.sid, pc);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
       pc.onicecandidate = (e) => e.candidate && signal(from, { sid: data.sid, type: 'candidate', candidate: e.candidate });
@@ -151,11 +162,27 @@
     document.body.classList.add('live');
     $('setup').hidden = true;
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    getIce();
     connect();
+    // Heartbeat: tells the server we're alive; if it has forgotten us (network change), reconnect.
+    clearInterval(pingTimer);
+    pingTimer = setInterval(async () => {
+      if (!live) return;
+      const r = await fetch('/api/camera/ping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ peer }) })
+        .then((x) => x.json()).catch(() => null);
+      if (r && !r.ok && live) reconnect();
+    }, 5000);
   }
+  function reconnect() {
+    abort?.abort();
+    setConn('свързване отново…', '');
+    setTimeout(() => live && connect(), 300);
+  }
+  addEventListener('online', () => live && reconnect());
 
   function stopLive() {
     live = false;
+    clearInterval(pingTimer);
     abort?.abort();
     pcs.forEach((pc) => pc.close()); pcs.clear();
     stream?.getTracks().forEach((t) => t.stop()); stream = null;

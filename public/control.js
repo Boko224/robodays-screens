@@ -257,9 +257,16 @@
             h('span', { class: 'badge camera' }, onAir ? '● на екрана' : 'свързана'),
             h('div', { class: 'grow' }, c.name),
             h('button', { class: 'primary sm', onclick: async () => api('play', { id: await cameraItem(c.name) }) }, '▶ Покажи сега'),
-            h('button', { class: 'sm', onclick: async () => api('queueFirst', { id: await cameraItem(c.name) }) }, '⤴ Следващо'));
+            h('button', { class: 'sm', onclick: async () => api('queueFirst', { id: await cameraItem(c.name) }) }, '⤴ Следващо'),
+            h('button', {
+              class: 'icon sm', title: 'Премахни камерата от списъка (телефонът спира да излъчва)',
+              onclick: () => confirm(`Премахни камера „${c.name}“? Ако телефонът още излъчва, ще спре.`) && api('kickCamera', { id: c.id }),
+            }, '✕'));
         }))
-        : h('div', { class: 'empty' }, 'Няма свързани камери.'));
+        : h('div', { class: 'empty' }, 'Няма свързани камери.'),
+      h('div', { class: 'muted', style: 'margin-top:10px' }, state.turn
+        ? '✓ TURN е включен — камерата работи и когато телефонът е на друга мрежа (мобилни данни).'
+        : '⚠ TURN не е настроен — камерата работи само когато телефонът и дисплеят са на една мрежа.'));
   }
 
   // ---------- queue ----------

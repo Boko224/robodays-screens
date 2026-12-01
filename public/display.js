@@ -204,7 +204,16 @@
   }
 
   // ---------- live camera (WebRTC, video goes straight from the phone) ----------
-  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  // STUN + TURN servers from our server (TURN relays the video when phone and display are on different networks)
+  let iceCfg = null, iceAt = 0;
+  async function getIce() {
+    if (!iceCfg || Date.now() - iceAt > 3600e3) {
+      const j = await fetch('/api/ice').then((r) => r.json()).catch(() => null);
+      if (j) { iceCfg = { iceServers: j.iceServers }; iceAt = Date.now(); }
+    }
+    return iceCfg || { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  }
+  getIce();
   const camSessions = new Map(); // session id → { pc }
   const rid = () => Math.random().toString(36).slice(2, 10);
   const signal = (to, data) => fetch('/api/signal', {
@@ -227,11 +236,14 @@
       v.addEventListener('playing', done);
     });
   }
-  function connectCamera(cam, target) {
+  async function connectCamera(cam, target) {
     closeCamera(cam);
     const sid = rid();
-    const pc = new RTCPeerConnection(ICE);
-    Object.assign(cam, { pc, sid, camId: target.id });
+    Object.assign(cam, { sid, camId: target.id, conn: target.conn, pc: null });
+    const cfg = await getIce();
+    if (cam.sid !== sid) return; // a newer connect started meanwhile
+    const pc = new RTCPeerConnection(cfg);
+    cam.pc = pc;
     camSessions.set(sid, { pc });
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -240,19 +252,30 @@
       const s = e.streams[0] || new MediaStream([e.track]);
       if (cam.video.srcObject !== s) { cam.video.srcObject = s; cam.video.play().catch(() => {}); }
     };
+    // Lost link (e.g. the phone changed network): give it a few seconds, then build a fresh one.
+    const retry = () => {
+      if (cam.pc !== pc) return;
+      closeCamera(cam);
+      setCamWait(cam, 'Връзката с камерата прекъсна — опитвам отново…');
+      setTimeout(() => { if (shown?.cam === cam) refreshCamera(shown); }, 1500);
+    };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') { closeCamera(cam); setCamWait(cam, 'Връзката с камерата прекъсна — опитвам отново…'); }
+      clearTimeout(cam.dropTimer);
+      if (pc.connectionState === 'failed') retry();
+      else if (pc.connectionState === 'disconnected') cam.dropTimer = setTimeout(retry, 5000);
     };
     pc.createOffer()
       .then((o) => pc.setLocalDescription(o))
       .then(() => signal(target.id, { sid, type: 'offer', sdp: pc.localDescription }));
   }
   function closeCamera(cam) {
-    if (!cam.pc) return;
-    signal(cam.camId, { sid: cam.sid, type: 'bye' });
-    cam.pc.close();
-    camSessions.delete(cam.sid);
-    Object.assign(cam, { pc: null, sid: null, camId: null });
+    clearTimeout(cam.dropTimer);
+    if (cam.pc) {
+      signal(cam.camId, { sid: cam.sid, type: 'bye' });
+      cam.pc.close();
+      camSessions.delete(cam.sid);
+    }
+    Object.assign(cam, { pc: null, sid: null, camId: null, conn: null });
   }
   async function onSignal({ data }) {
     const s = data && camSessions.get(data.sid);
@@ -270,7 +293,8 @@
     if (!want) {
       closeCamera(cam);
       setCamWait(cam, entry.item.camera ? `Камера „${entry.item.camera}“ не е свързана — чакам…` : 'Няма свързана камера — чакам…');
-    } else if (want.id !== cam.camId) {
+    } else if (want.id !== cam.camId || want.conn !== cam.conn || !cam.sid) {
+      // different phone, the same phone reconnected, or no link yet
       setCamWait(cam, 'Свързване с камерата…');
       connectCamera(cam, want);
     }
