@@ -27,7 +27,15 @@ const MIME = {
 };
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera']);
+const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match']);
+
+// "Now on the ring": one live match. b.name empty = single competitor (rally, line following, maze).
+// timer: duration 0 = stopwatch (counts up); elapsed is ms accumulated while paused.
+const defaultMatch = () => ({
+  categoryId: '', round: '', a: { name: '', score: 0 }, b: { name: '', score: 0 },
+  showScore: true, overlay: true, winner: '',
+  timer: { duration: 180, running: false, startedAt: 0, elapsed: 0 },
+});
 const ITEM_FIELDS = ['title', 'body', 'duration', 'enabled', 'src', 'muted', 'limit', 'categoryId', 'dayId', 'camera'];
 
 const uid = () => crypto.randomBytes(6).toString('hex');
@@ -80,6 +88,9 @@ function defaultState() {
     categories: seedCategories(),
     schedule: seedSchedule(),
     settings: { fit: 'contain', transitionMs: 800 },
+    match: defaultMatch(),
+    announce: null,  // { text, until (ms epoch) | 0 = until removed, id }
+    countdown: null, // { label, target (ms epoch) }
   };
 }
 
@@ -90,6 +101,10 @@ function migrate(saved) {
   const s = { ...d, ...saved };
   s.ticker = { ...d.ticker, ...saved.ticker };
   s.settings = { ...d.settings, ...saved.settings };
+  s.match = { ...d.match, ...saved.match, timer: { ...d.match.timer, ...saved.match?.timer } };
+  // timed announcements (their hide-timer is gone) and finished countdowns don't survive a restart
+  if (s.announce?.until) s.announce = null;
+  if (s.countdown && s.countdown.target < Date.now()) s.countdown = null;
   if (old) {
     s.categories = d.categories;
     s.playlist = [bannerItem(), ...s.playlist, d.playlist[1]];
@@ -267,7 +282,7 @@ function handleAction(a, notAuthed) {
       const item = sanitizeItem(a.item, {
         id: uid(), type: a.item.type, title: '', enabled: true,
         // video: until the end; camera: until "Next" is pressed
-        duration: a.item.type === 'video' || a.item.type === 'camera' ? 0 : 15,
+        duration: ['video', 'camera', 'match'].includes(a.item.type) ? 0 : 15,
         ...(a.item.type === 'camera' ? { muted: true, camera: '' } : {}),
       });
       state.playlist.push(item);
@@ -369,6 +384,58 @@ function handleAction(a, notAuthed) {
       };
       break;
     }
+    // ----- live match -----
+    case 'matchSet': {
+      const m = state.match, p = a.patch || {};
+      if ('categoryId' in p) m.categoryId = str(p.categoryId, 40);
+      if ('round' in p) m.round = str(p.round, 60);
+      if ('a' in p) m.a.name = str(p.a, 100);
+      if ('b' in p) m.b.name = str(p.b, 100);
+      if ('showScore' in p) m.showScore = !!p.showScore;
+      if ('overlay' in p) m.overlay = !!p.overlay;
+      break;
+    }
+    case 'matchScore': {
+      const side = a.side === 'b' ? 'b' : 'a';
+      state.match[side].score = Math.max(0, num(state.match[side].score) + num(a.delta));
+      break;
+    }
+    case 'matchWinner': state.match.winner = ['a', 'b'].includes(a.side) ? a.side : ''; break;
+    case 'matchNext': {
+      // next match in the same category/round: clear names, scores, winner, reset the timer
+      const m = state.match;
+      Object.assign(m, { a: { name: '', score: 0 }, b: { name: '', score: 0 }, winner: '' });
+      Object.assign(m.timer, { running: false, startedAt: 0, elapsed: 0 });
+      break;
+    }
+    case 'timerSet': Object.assign(state.match.timer, { duration: Math.max(0, Math.min(7200, num(a.duration))), running: false, startedAt: 0, elapsed: 0 }); break;
+    case 'timerStart': { const t = state.match.timer; if (!t.running) Object.assign(t, { running: true, startedAt: Date.now() }); break; }
+    case 'timerPause': { const t = state.match.timer; if (t.running) Object.assign(t, { running: false, elapsed: t.elapsed + Date.now() - t.startedAt, startedAt: 0 }); break; }
+    case 'timerReset': Object.assign(state.match.timer, { running: false, startedAt: 0, elapsed: 0 }); break;
+
+    // ----- announcement over everything -----
+    case 'announce': {
+      const text = str(a.text, 300).trim();
+      if (!text) throw { status: 400, message: 'Empty announcement' };
+      const secs = num(a.seconds);
+      state.announce = { text, until: secs > 0 ? Date.now() + secs * 1000 : 0, id: uid() };
+      if (secs > 0) {
+        const id = state.announce.id;
+        setTimeout(() => { if (state.announce?.id === id) { state.announce = null; changed(); } }, secs * 1000 + 50);
+      }
+      break;
+    }
+    case 'announceClear': state.announce = null; break;
+
+    // ----- countdown chip -----
+    case 'countdownSet': {
+      const target = num(a.target);
+      if (!(target > Date.now())) throw { status: 400, message: 'Времето трябва да е в бъдещето' };
+      state.countdown = { label: str(a.label, 120), target };
+      break;
+    }
+    case 'countdownClear': state.countdown = null; break;
+
     case 'kickCamera': {
       // Remove a camera from the list (stale entry, or a phone that should stop).
       let removed = false;

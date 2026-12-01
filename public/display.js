@@ -83,6 +83,7 @@
     root.setProperty('--fit', state.settings?.fit || 'contain');
     blackoutEl.classList.toggle('on', previewMode !== 'next' && !!state.blackout);
     if (previewMode !== 'next') renderTicker();
+    updateOverlays();
 
     const cur = target();
     if (!cur || !itemById(cur.id)) { clearStage(); managePreload(); return; }
@@ -187,7 +188,7 @@
       const img = logo('bn-logo');
       try { await img.decode(); } catch {}
       layer.append(img, el('div', 'bn-body', item.body || ''), el('div', 'tx-bar'));
-    } else if (item.type === 'leaderboard' || item.type === 'schedule') {
+    } else if (item.type === 'leaderboard' || item.type === 'schedule' || item.type === 'match') {
       const wrap = el('div', 'board');
       wrap.append(header(), el('div', 'board-body'));
       layer.appendChild(wrap);
@@ -354,9 +355,9 @@
         v.pause(); v.currentTime = Math.min(1, v.duration || 1); // still frame
       }
       if (!previewMode && Number.isFinite(v.duration)) post({ type: 'videoMeta', playId: entry.playId, duration: v.duration }).catch(() => {});
-    } else if (item.type === 'camera') {
-      // Camera stays on until "Next" unless a duration is set.
-      refreshCamera(entry);
+    } else if (item.type === 'camera' || item.type === 'match') {
+      // Camera and live match stay on until "Next" unless a duration is set.
+      if (item.type === 'camera') refreshCamera(entry);
       if (item.duration > 0) entry.timer = setTimeout(() => onItemEnd(entry), item.duration * 1000);
     } else if (item.type === 'leaderboard' && item.categoryId === 'all') {
       // "All categories": show each category for `duration` seconds, then end.
@@ -424,6 +425,7 @@
   function renderBoard(entry, animate) {
     if (entry.item.type === 'leaderboard') renderLeaderboard(entry, animate);
     else if (entry.item.type === 'schedule') renderSchedule(entry);
+    else if (entry.item.type === 'match') renderMatch(entry);
   }
 
   function managePreload() {
@@ -600,6 +602,127 @@
   // keep the "СЕГА" marker current
   setInterval(() => { if (shown?.item.type === 'schedule') renderSchedule(shown); }, 30000);
   addEventListener('resize', () => { if (shown) renderBoard(shown, false); });
+
+  // ---------- live match ("now on the ring") ----------
+  const pad2 = (n) => String(n).padStart(2, '0');
+  function matchElapsed() {
+    const t = state.match?.timer;
+    if (!t) return 0;
+    return t.elapsed + (t.running ? Date.now() + clockOffset - t.startedAt : 0);
+  }
+  // countdown (duration > 0): m:ss, amber… red in the last 10 s, "over" at 0. Stopwatch (duration 0): m:ss.d
+  function timerView() {
+    const t = state.match?.timer || { duration: 0 };
+    const e = Math.max(0, matchElapsed());
+    if (!t.duration) {
+      return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls: t.running ? 'run' : '' };
+    }
+    const left = Math.max(0, t.duration * 1000 - e);
+    const s = Math.ceil(left / 1000);
+    return { text: `${Math.floor(s / 60)}:${pad2(s % 60)}`, cls: left === 0 ? 'over' : left <= 10000 ? 'warn' : t.running ? 'run' : '' };
+  }
+  function matchCategory() {
+    const c = (state.categories || []).find((x) => x.id === state.match?.categoryId);
+    return c ? c.name + (c.group ? ` (${c.group})` : '') : '';
+  }
+
+  function renderMatch(entry) {
+    const m = state.match, layer = entry.layer;
+    setHeader(layer, matchCategory() || 'Мач', [m.round && ['group', m.round], ['live', 'НА ЖИВО']]);
+    const body = layer.querySelector('.board-body');
+    const solo = !m.b.name.trim();
+    const key = solo ? 'solo' : 'vs';
+    if (body.dataset.key !== key) {
+      body.dataset.key = key;
+      const wrap = el('div', 'mt-wrap ' + key);
+      if (solo) {
+        wrap.append(el('div', 'mt-label', 'На старт'), el('div', 'mt-name solo-name'), el('div', 'mt-score solo-score'));
+      } else {
+        const side = (s) => { const d = el('div', 'mt-side ' + s); d.append(el('div', 'mt-name'), el('div', 'mt-score')); return d; };
+        const row = el('div', 'mt-row');
+        row.append(side('a'), el('div', 'mt-vs', 'VS'), side('b'));
+        wrap.append(row);
+      }
+      wrap.append(el('div', 'mt-timer js-timer'));
+      body.replaceChildren(wrap);
+    }
+    const wrap = body.firstChild;
+    wrap.classList.toggle('no-score', !m.showScore);
+    if (solo) {
+      wrap.querySelector('.solo-name').textContent = m.a.name || '—';
+      wrap.querySelector('.solo-score').textContent = m.a.score;
+    } else {
+      for (const s of ['a', 'b']) {
+        const d = wrap.querySelector('.mt-side.' + s);
+        d.querySelector('.mt-name').textContent = (m.winner === s ? '🏆 ' : '') + (m[s].name || '—');
+        const sc = d.querySelector('.mt-score');
+        if (sc.textContent !== String(m[s].score)) {
+          const had = sc.textContent !== '';
+          sc.textContent = m[s].score;
+          if (had) sc.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 600, easing: 'ease-out' });
+        }
+        d.classList.toggle('win', m.winner === s);
+        d.classList.toggle('lose', !!m.winner && m.winner !== s);
+      }
+    }
+    updateLive();
+  }
+
+  // ---------- overlays: camera caption, announcement, countdown ----------
+  const matchbar = document.getElementById('matchbar');
+  const announceEl = document.getElementById('announce');
+  const countdownEl = document.getElementById('countdown');
+  const now = () => Date.now() + clockOffset;
+
+  function updateOverlays() {
+    const m = state.match;
+    const tgt = target();
+    const item = tgt && itemById(tgt.id);
+    // TV-style caption over the live camera
+    const showBar = previewMode !== 'next' && item?.type === 'camera' && m?.overlay && !!(m.a.name || m.b.name);
+    matchbar.classList.toggle('on', showBar);
+    document.body.classList.toggle('has-matchbar', showBar); // moves the countdown chip out of the caption's way
+    if (showBar) {
+      const solo = !m.b.name.trim();
+      matchbar.classList.toggle('solo', solo);
+      matchbar.querySelector('.mb-cat').textContent = [matchCategory(), m.round].filter(Boolean).join(' · ') || 'НА ЖИВО';
+      matchbar.querySelector('.mb-a').textContent = (m.winner === 'a' ? '🏆 ' : '') + (m.a.name || '—');
+      matchbar.querySelector('.mb-b').textContent = solo ? '' : (m.winner === 'b' ? '🏆 ' : '') + (m.b.name || '—');
+      matchbar.querySelector('.mb-score').textContent = m.showScore && !solo ? `${m.a.score} : ${m.b.score}` : solo ? '' : 'vs';
+    }
+    // announcement over everything
+    const an = state.announce;
+    const showAn = previewMode !== 'next' && !!an && (!an.until || an.until > now());
+    if (showAn) announceEl.querySelector('.an-text').textContent = an.text;
+    announceEl.classList.toggle('on', showAn);
+    updateLive();
+  }
+
+  const fmtLeft = (ms) => {
+    const s = Math.ceil(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return (h ? h + ':' + pad2(m) : String(m)) + ':' + pad2(s % 60);
+  };
+  // runs 10×/s: timers, countdown, expiring announcement
+  function updateLive() {
+    if (!state) return;
+    const tv = timerView();
+    for (const el of document.querySelectorAll('.js-timer')) {
+      if (el.textContent !== tv.text) el.textContent = tv.text;
+      if (el.dataset.state !== tv.cls) el.dataset.state = tv.cls;
+    }
+    const cd = state.countdown;
+    const left = cd ? cd.target - now() : 0;
+    const showCd = previewMode !== 'next' && !!cd && left > -60000; // "СЕГА" stays for a minute
+    countdownEl.classList.toggle('on', showCd);
+    if (showCd) {
+      countdownEl.querySelector('.cd-label').textContent = cd.label || 'Започва след';
+      countdownEl.querySelector('.cd-time').textContent = left > 0 ? fmtLeft(left) : 'СЕГА';
+      countdownEl.classList.toggle('soon', left <= 60000);
+    }
+    const an = state.announce;
+    if (an?.until && an.until <= now() && announceEl.classList.contains('on')) announceEl.classList.remove('on');
+  }
+  setInterval(updateLive, 100);
 
   // ---------- ticker ----------
   // Content changes are applied only when the text has fully scrolled off screen,

@@ -7,7 +7,7 @@
   let selCat = sessionStorage.getItem('selCat') || '';
   let selDay = sessionStorage.getItem('selDay') || '';
 
-  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера' };
+  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач' };
   const GROUPS = ['Младша група', 'Старша група'];
 
   // ---------- tiny DOM helper ----------
@@ -94,6 +94,9 @@
     section('playlist', renderPlaylist);
     section('queue', renderQueue);
     section('cameras', renderCameras);
+    section('match', renderMatch);
+    section('announce', renderAnnounce);
+    section('countdown', renderCountdown);
     section('categories', renderCategories);
     section('schedule', renderSchedule);
     section('ticker', renderTicker);
@@ -247,6 +250,148 @@
       h('div', { class: 'full' }, add)));
     fill();
   }
+
+  // ---------- live match ----------
+  const ROUNDS = ['Квалификации', '1/8 финал', '1/4 финал', 'Полуфинал', 'Малък финал', 'Финал', 'Опит 1', 'Опит 2', 'Опит 3'];
+  const pad2 = (n) => String(n).padStart(2, '0');
+  function timerText() {
+    const t = state.match.timer;
+    const e = Math.max(0, t.elapsed + (t.running ? Date.now() + clockOffset - t.startedAt : 0));
+    if (!t.duration) return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls: '' };
+    const left = Math.max(0, t.duration * 1000 - e), s = Math.ceil(left / 1000);
+    return { text: `${Math.floor(s / 60)}:${pad2(s % 60)}`, cls: left === 0 ? 'over' : left <= 10000 ? 'warn' : '' };
+  }
+  async function showMatchNow() {
+    let it = state.playlist.find((i) => i.type === 'match');
+    const id = it ? it.id : (await api('addItem', { item: { type: 'match', title: 'Мач на живо', enabled: false } })).id;
+    api('play', { id });
+  }
+  function callToRing() {
+    const m = state.match;
+    const cat = state.categories.find((c) => c.id === m.categoryId);
+    const who = [m.a.name, m.b.name].map((s) => s.trim()).filter(Boolean);
+    if (!who.length) return alert('Първо въведи участниците.');
+    const head = [cat?.name, m.round].filter(Boolean).join(' · ');
+    const text = (head ? head + '\n' : '') + who.join(' и ') + (who.length > 1 ? ' — явете се на ринга!' : ' — ела на старта!');
+    api('announce', { text, seconds: 30 });
+  }
+
+  function renderMatch(root) {
+    const m = state.match;
+    const cat = state.categories.find((c) => c.id === m.categoryId);
+    const names = cat ? cat.rows.map((r) => r.name) : [];
+    const set = (patch) => api('matchSet', { patch });
+    const side = (s, ph) => h('div', { class: 'mt-side' + (m.winner === s ? ' win' : '') },
+      h('input', { class: 'grow', value: m[s].name, list: 'mtNames', placeholder: ph, onchange: (e) => set({ [s]: e.target.value }) }),
+      h('div', { class: 'score' },
+        h('button', { class: 'icon sm', onclick: () => api('matchScore', { side: s, delta: -1 }) }, '−'),
+        h('b', {}, m[s].score),
+        h('button', { class: 'icon sm', onclick: () => api('matchScore', { side: s, delta: 1 }) }, '+')),
+      h('button', { class: 'sm' + (m.winner === s ? ' on' : ''), title: 'Отбележи победител', onclick: () => api('matchWinner', { side: m.winner === s ? '' : s }) }, '🏆'));
+    const t = m.timer;
+    const custom = h('input', { type: 'number', min: 0, class: 'num', placeholder: 'сек', title: 'Собствено време в секунди' });
+    custom.addEventListener('change', () => custom.value !== '' && api('timerSet', { duration: custom.value }));
+
+    root.replaceChildren(
+      h('datalist', { id: 'mtNames' }, names.map((n) => h('option', { value: n }))),
+      h('datalist', { id: 'mtRounds' }, ROUNDS.map((r) => h('option', { value: r }))),
+      h('div', { class: 'inline' },
+        select([['', '— категория —'], ...state.categories.map((c) => [c.id, catLabel(c)])], m.categoryId, (e) => set({ categoryId: e.target.value })),
+        h('input', { class: 'grow', value: m.round, list: 'mtRounds', placeholder: 'Рунд (напр. Финал)', onchange: (e) => set({ round: e.target.value }) })),
+      h('div', { class: 'chips' }, ROUNDS.map((r) => h('button', { class: 'tab' + (m.round === r ? ' active' : ''), onclick: () => set({ round: r }) }, r))),
+      cat && !names.length ? h('div', { class: 'muted' }, 'В тази категория още няма участници — пиши имената ръчно или ги добави в „Класиране“.') : '',
+      h('div', { class: 'mt-sides' }, side('a', 'Участник 1'), h('span', { class: 'vs' }, 'VS'), side('b', 'Участник 2 (празно = сам на старт)')),
+      h('div', { class: 'mt-timer-row' },
+        h('span', { class: 'ctl-timer', id: 'ctlTimer' }, timerText().text),
+        h('button', { class: t.running ? 'warn' : 'primary', onclick: () => api(t.running ? 'timerPause' : 'timerStart') }, t.running ? '⏸ Пауза' : '▶ Старт'),
+        h('button', { onclick: () => api('timerReset') }, '↺ Нулирай'),
+        [[60, '1:00'], [120, '2:00'], [180, '3:00'], [0, '⏱ Хронометър']].map(([d, l]) =>
+          h('button', { class: 'sm' + (t.duration === d ? ' on' : ''), onclick: () => api('timerSet', { duration: d }) }, l)),
+        custom),
+      h('div', { class: 'inline', style: 'margin-top:10px' },
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: m.showScore, onchange: (e) => set({ showScore: e.target.checked }) }), 'Покажи резултат'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: m.overlay, onchange: (e) => set({ overlay: e.target.checked }) }), 'Надпис върху камерата на живо')),
+      h('div', { class: 'btns' },
+        h('button', { class: 'primary', onclick: showMatchNow }, '▶ Покажи мача на екрана'),
+        h('button', { onclick: callToRing }, '📣 Извикай ги на ринга'),
+        h('button', { onclick: () => api('matchNext') }, '⏭ Следващ мач (изчисти)')));
+  }
+
+  // ---------- announcement ----------
+  let annDraft = '';
+  let annSecs = sessionStorage.getItem('annSecs') || '30';
+  function renderAnnounce(root) {
+    const an = state.announce;
+    const text = h('textarea', { rows: 2, placeholder: 'Напр. Отбор Iron Kids да се яви на ринг 2' });
+    text.value = annDraft;
+    text.addEventListener('input', () => { annDraft = text.value; });
+    const dur = select([['10', '10 сек'], ['30', '30 сек'], ['60', '1 мин'], ['120', '2 мин'], ['0', 'Докато не го махна']], annSecs,
+      (e) => { annSecs = e.target.value; sessionStorage.setItem('annSecs', annSecs); });
+    const tpl = (s) => h('button', { class: 'tab', onclick: () => { annDraft = s; text.value = s; text.focus(); } }, s.replace(/…/g, '…'));
+    root.replaceChildren(
+      an ? h('div', { class: 'row current', style: 'margin-bottom:10px' },
+        h('span', { class: 'badge camera' }, '● на екрана'),
+        h('div', { class: 'grow' }, an.text),
+        h('button', { class: 'sm', onclick: () => api('announceClear') }, '✕ Махни')) : '',
+      text,
+      h('div', { class: 'chips', style: 'margin:8px 0' },
+        tpl('Отбор … да се яви на ринга'), tpl('Обедна почивка до …'), tpl('Техническият преглед започва'), tpl('Наградите започват след малко')),
+      h('div', { class: 'inline' },
+        dur,
+        h('button', { class: 'primary', onclick: async () => { if (!text.value.trim()) return text.focus(); await api('announce', { text: text.value, seconds: Number(dur.value) }); } }, '📣 Покажи')));
+  }
+
+  // ---------- countdown ----------
+  let cdDraft = '';
+  const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+  const atToday = (hhmm) => { const [hh, mm] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(hh, mm, 0, 0); return d.getTime(); };
+  function fromSchedule() {
+    const day = state.schedule.find((d) => d.date === todayStr()) || state.schedule[0];
+    const nowMs = Date.now();
+    for (const s of day?.items || []) {
+      const m = String(s.time).match(/(\d{1,2})[:.](\d{2})/);
+      if (!m) continue;
+      const target = atToday(`${m[1]}:${m[2]}`);
+      if (target > nowMs) return { label: s.text, target };
+    }
+    return null;
+  }
+  function renderCountdown(root) {
+    const cd = state.countdown;
+    const label = h('input', { class: 'grow', placeholder: 'Какво започва (напр. Финалът)' });
+    label.value = cdDraft;
+    label.addEventListener('input', () => { cdDraft = label.value; });
+    const time = h('input', { type: 'time', title: 'Точен час' });
+    const go = (target) => api('countdownSet', { label: label.value.trim() || 'Започва след', target });
+    const next = fromSchedule();
+    root.replaceChildren(
+      cd ? h('div', { class: 'row current', style: 'margin-bottom:10px' },
+        h('span', { class: 'badge camera' }, '● на екрана'),
+        h('div', { class: 'grow' }, cd.label, ' — ', h('b', { id: 'ctlCd' }, '')),
+        h('button', { class: 'sm', onclick: () => api('countdownClear') }, '✕ Махни')) : '',
+      h('div', { class: 'inline' }, label),
+      h('div', { class: 'inline' },
+        [5, 10, 15, 30].map((min) => h('button', { class: 'sm', onclick: () => go(Date.now() + clockOffset + min * 60000) }, `${min} мин`)),
+        time,
+        h('button', { class: 'sm', onclick: () => { if (!time.value) return time.focus(); go(atToday(time.value) + clockOffset); } }, 'до този час')),
+      h('button', {
+        class: 'sm', disabled: !next, title: next ? `${next.label}` : 'Няма следващ час в програмата за днес',
+        onclick: () => next && api('countdownSet', { label: next.label, target: next.target + clockOffset }),
+      }, next ? `🗓 От програмата: ${next.label.slice(0, 40)}` : '🗓 От програмата (няма следващо)'));
+    tickLive();
+  }
+  // control-side live numbers (match timer, countdown)
+  function tickLive() {
+    if (!state) return;
+    const el = $('#ctlTimer');
+    if (el) { const tv = timerText(); el.textContent = tv.text; el.dataset.state = tv.cls; }
+    const cdEl = $('#ctlCd');
+    if (cdEl && state.countdown) {
+      const left = state.countdown.target - (Date.now() + clockOffset), s = Math.max(0, Math.ceil(left / 1000));
+      cdEl.textContent = left > 0 ? `${Math.floor(s / 3600) ? Math.floor(s / 3600) + ':' : ''}${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}` : 'СЕГА';
+    }
+  }
+  setInterval(tickLive, 200);
 
   // ---------- live cameras ----------
   // Names of connected cameras, plus the current choice even if that phone is offline right now.
