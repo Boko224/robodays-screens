@@ -36,7 +36,12 @@ const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule',
 // Иновативни решения: each criterion 0–10; projects new to RoboDays get +15 (regulations).
 const JURY_CRITERIA = 6, JURY_NEW_BONUS = 15;
 // What a judge (judge PIN) may do: only results in the leaderboards.
-const JUDGE_ACTIONS = new Set(['rowAdd', 'rowUpdate', 'rowDelta', 'jurySheet']);
+const JUDGE_ACTIONS = new Set(['rowAdd', 'rowUpdate', 'rowDelta', 'jurySheet', 'matchRequest', 'matchCancelRequest', 'matchRelease']);
+// Running the live match: a judge may do these only after the control panel approved his request
+// (state.matchControl.judge === his name).
+const MATCH_ACTIONS = new Set(['matchName', 'matchScore', 'matchCard', 'matchWinner', 'matchRound', 'matchPhase',
+  'attemptPenalty', 'attemptFinish', 'attemptRemove', 'matchRecord', 'matchNext',
+  'timerSet', 'timerStart', 'timerPause', 'timerReset']);
 // Raffle entries: one per line; "1-200" expands to numbers; commas also separate.
 function raffleEntries(text) {
   const out = [];
@@ -140,6 +145,9 @@ function defaultState() {
     countdown: null, // { label, target (ms epoch) }
     raffle: { title: 'Технологична томбола', entries: '', drawn: [], spin: null }, // spin: { id, winner, at }
     sponsors: { title: 'Благодарим на нашите партньори', files: [] },
+    // judges ask to run a match; the control panel approves → that judge controls the live match
+    matchRequests: [], // { id, judge, categoryId, stage, names[], at, status: 'pending' | 'rejected' }
+    matchControl: null, // { judge, since } — who runs the live match from /judge
   };
 }
 
@@ -391,7 +399,10 @@ function handleAction(a, notAuthed, judge = false) {
     if (state.current && a.playId === state.current.playId) { state.current.mediaDuration = num(a.duration); broadcast(); }
     return { ok: true };
   }
-  if (notAuthed && !(judge && JUDGE_ACTIONS.has(t))) throw { status: 401, message: 'PIN required' };
+  const judgeRunsMatch = judge && MATCH_ACTIONS.has(t) && !!a.judge && state.matchControl?.judge === a.judge;
+  if (notAuthed && !(judge && JUDGE_ACTIONS.has(t)) && !judgeRunsMatch) {
+    throw { status: 401, message: MATCH_ACTIONS.has(t) && judge ? 'Мачът не е одобрен за теб' : 'PIN required' };
+  }
   const by = a.judge ? { name: str(a.judge, 40), at: Date.now() } : null; // judges page: who changed a result
 
   switch (t) {
@@ -661,6 +672,45 @@ function handleAction(a, notAuthed, judge = false) {
       changed();
       return { ok: true, note };
     }
+    // ----- judges run matches (request → approve) -----
+    case 'matchRequest': {
+      const c = needCat(a.categoryId);
+      const judgeName = str(a.judge, 40).trim();
+      if (!judgeName) throw { status: 400, message: 'Липсва име на съдията' };
+      const names = (Array.isArray(a.names) ? a.names : []).map((n) => str(n, 100).trim()).slice(0, 4);
+      if (!names.some(Boolean)) throw { status: 400, message: 'Въведи поне един участник' };
+      // one open request per judge; drop his older ones and stale rejections (> 10 min)
+      state.matchRequests = state.matchRequests.filter((r) => r.judge !== judgeName && !(r.status === 'rejected' && Date.now() - r.at > 600000));
+      state.matchRequests.push({ id: uid(), judge: judgeName, categoryId: c.id, stage: str(a.stage, 60), names, at: Date.now(), status: 'pending' });
+      break;
+    }
+    case 'matchCancelRequest': state.matchRequests = state.matchRequests.filter((r) => r.judge !== str(a.judge, 40)); break;
+    case 'matchApprove': {
+      // control panel: load the request into the live match, give the judge control, show it on screen
+      const r = state.matchRequests.find((x) => x.id === a.id);
+      if (!r) throw { status: 404, message: 'Заявката вече я няма' };
+      const c = needCat(r.categoryId);
+      const m = state.match;
+      m.categoryId = c.id;
+      m.format = c.format || guessFormat(c.name);
+      m.players = Array.from({ length: FORMATS[m.format].players }, (_, i) => newPlayer(r.names[i] || ''));
+      Object.assign(m, { stage: r.stage, round: 1, phase: '', pen: 0, winner: -1 });
+      resetTimer(m, FORMATS[m.format].timer);
+      state.matchControl = { judge: r.judge, since: Date.now() };
+      state.matchRequests = state.matchRequests.filter((x) => x.id !== r.id);
+      let it = state.playlist.find((i) => i.type === 'match');
+      if (!it) { it = { id: uid(), type: 'match', title: 'Мач на живо', duration: 0, enabled: false }; state.playlist.push(it); }
+      if (a.show !== false) advance(it.id);
+      break;
+    }
+    case 'matchReject': {
+      const r = state.matchRequests.find((x) => x.id === a.id);
+      if (r) Object.assign(r, { status: 'rejected', at: Date.now() });
+      break;
+    }
+    case 'matchRevoke': state.matchControl = null; break; // control panel takes the match back
+    case 'matchRelease': if (state.matchControl?.judge === str(a.judge, 40)) state.matchControl = null; break;
+
     case 'matchNext': {
       // next match in the same category/stage: clear competitors, scores, attempts; fresh timer
       const m = state.match;

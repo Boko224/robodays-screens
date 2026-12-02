@@ -168,3 +168,34 @@ button.star.on { background: rgba(250, 204, 21, .15); border-color: #facc15; col
 
 .lb-row .rank { width: 32px; height: 30px; display: flex; align-items: center; justify-content: center; font-weight: 900; background: var(--raise); color: var(--text); border-radius: 6px; }
 .inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+
+/* ---------- judges' requests ---------- */
+.requests { border-color: #facc15; box-shadow: 0 0 0 1px #facc15 inset; animation: reqIn .4s ease; }
+@keyframes reqIn { from { transform: translateY(-6px); opacity: 0; } }
+.row.req { flex-wrap: wrap; }
+
+/* ---------- phones / narrow screens ---------- */
+main { grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); }
+@media (max-width: 700px) {
+  body { font-size: 14px; }
+  header { padding: 8px 12px; gap: 10px; flex-wrap: wrap; }
+  header .logo { height: 34px; }
+  h1 { font-size: 15px; }
+  main { padding: 8px; gap: 10px; }
+  .card { padding: 12px; border-radius: 10px; }
+  .now-grid { grid-template-columns: 1fr; }
+  .now-box .big { font-size: 17px; }
+  .thumb { --w: 120px; }
+  .thumb iframe { transform: scale(calc(120 / 1920)); }
+  .btns button, .btns .btn { padding: 9px 12px; font-size: 14px; }
+  .mt-sides { flex-direction: column; }
+  .mt-sides .vs { align-self: center; }
+  .form { grid-template-columns: 1fr; }
+  input, select, textarea { font-size: 16px; } /* stops iPhone from zooming into fields */
+  .row { flex-wrap: wrap; }
+  .row .grow { min-width: 140px; }
+  .ctl-timer { font-size: 26px; }
+  .split { grid-template-columns: 1fr; }
+  .tab { padding: 6px 9px; }
+  .pin { font-size: 18px; }
+}

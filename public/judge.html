@@ -46,6 +46,29 @@
     details > summary::-webkit-details-marker { display: none; }
     .flash { animation: flash .8s ease; }
     @keyframes flash { from { background: rgba(0, 166, 120, .35); } }
+    /* tabs */
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+    .tab { padding: 12px 6px; font-size: 15px; }
+    .tab.active { background: #008662; border-color: #008662; color: #fff; }
+    /* live match */
+    .live-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .live-dot { color: #fff; background: var(--red); border-radius: 99px; padding: 3px 10px; font-size: 13px; font-weight: 900; }
+    .timer { font-size: 64px; font-weight: 900; text-align: center; font-variant-numeric: tabular-nums; padding: 8px; border-radius: 14px; background: var(--raise); margin: 10px 0; }
+    .timer.warn, .timer.over { background: var(--red); color: #fff; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .side { background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .side.win { border-color: var(--green); background: rgba(0, 166, 120, .12); }
+    .side .score { font-size: 48px; font-weight: 900; text-align: center; color: var(--green); font-variant-numeric: tabular-nums; line-height: 1; }
+    .side input { padding: 8px; font-weight: 800; }
+    .big-btn { padding: 16px 0; font-size: 22px; }
+    .on { background: rgba(0, 166, 120, .2); border-color: var(--green); color: var(--green); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { padding: 6px 10px; border-radius: 99px; font-size: 14px; }
+    .chip.active { background: #008662; border-color: #008662; color: #fff; }
+    .wait { text-align: center; padding: 22px 10px; }
+    .wait b { display: block; font-size: 20px; margin-bottom: 6px; }
+    .att { display: flex; justify-content: space-between; padding: 8px 10px; border-radius: 10px; background: var(--field); margin-top: 6px; }
     .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #008662; color: #fff; padding: 10px 16px; border-radius: 99px; font-weight: 800; opacity: 0; transition: opacity .3s; pointer-events: none; }
     .toast.on { opacity: 1; }
   </style>
@@ -75,14 +98,21 @@
 
     <!-- results of the chosen category -->
     <section id="work" hidden>
-      <input id="search" placeholder="🔍 Търси участник" style="margin-bottom:10px">
-      <div id="list"></div>
-      <div class="card">
-        <div class="row">
-          <input id="newName" class="grow" placeholder="Нов участник / проект">
-          <button id="add" class="primary">➕</button>
+      <div class="tabs">
+        <button id="tabResults" class="tab">📝 Резултати</button>
+        <button id="tabMatch" class="tab">🥊 Мач на живо</button>
+      </div>
+      <div id="resultsView">
+        <input id="search" placeholder="🔍 Търси участник" style="margin-bottom:10px">
+        <div id="list"></div>
+        <div class="card">
+          <div class="row">
+            <input id="newName" class="grow" placeholder="Нов участник / проект">
+            <button id="add" class="primary">➕</button>
+          </div>
         </div>
       </div>
+      <div id="matchView" hidden></div>
     </section>
   </main>
   <div id="toast" class="toast"></div>

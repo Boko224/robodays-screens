@@ -121,6 +121,7 @@
     section('cameras', renderCameras);
     section('judges', renderJudges);
     section('match', renderMatch);
+    renderRequests();
     section('announce', renderAnnounce);
     section('countdown', renderCountdown);
     section('raffle', renderRaffle);
@@ -322,6 +323,40 @@
     alert('Записано в класирането: ' + r.note);
   }
 
+  // ---------- judges' match requests ----------
+  let seenRequests = new Set();
+  function beep() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination);
+      o.start(); o.stop(ctx.currentTime + 0.18);
+    } catch {}
+  }
+  function renderRequests() {
+    const box = document.getElementById('c-requests');
+    const pending = (state.matchRequests || []).filter((r) => r.status === 'pending');
+    box.hidden = !pending.length;
+    if (pending.some((r) => !seenRequests.has(r.id))) beep(); // new request → short beep
+    seenRequests = new Set(pending.map((r) => r.id));
+    document.title = pending.length ? `(${pending.length}) 📨 Управление на екраните` : 'Управление на екраните';
+    $('#requests').replaceChildren(h('div', { class: 'list' }, pending.map((r) => {
+      const c = state.categories.find((x) => x.id === r.categoryId);
+      return h('div', { class: 'row req' },
+        h('span', { class: 'badge camera' }, '⚖️ ' + r.judge),
+        h('div', { class: 'grow' },
+          h('div', { class: 'name' }, [c?.name, r.stage].filter(Boolean).join(' · ')),
+          h('div', { class: 'sub' }, r.names.filter(Boolean).join(' vs ') + ' · ' + new Date(r.at).toLocaleTimeString('bg', { hour: '2-digit', minute: '2-digit' }))),
+        h('button', {
+          class: 'primary', onclick: () => {
+            if (state.matchControl && !confirm(`Съдия ${state.matchControl.judge} в момента води мач. Да го дам на ${r.judge}?`)) return;
+            api('matchApprove', { id: r.id });
+          },
+        }, '✓ Одобри и пусни'),
+        h('button', { onclick: () => api('matchReject', { id: r.id }) }, '✕ Откажи'));
+    })));
+  }
+
   function renderMatch(root) {
     const m = state.match;
     const fmt = FMT[m.format] ? m.format : 'sumo';
@@ -401,6 +436,10 @@
     custom.addEventListener('change', () => custom.value !== '' && api('timerSet', { duration: custom.value }));
 
     root.replaceChildren(
+      state.matchControl ? h('div', { class: 'row current', style: 'margin-bottom:10px' },
+        h('span', { class: 'badge camera' }, '🎮 води'),
+        h('div', { class: 'grow' }, `Съдия ⚖️ ${state.matchControl.judge} води мача от телефона си`),
+        h('button', { class: 'sm', onclick: () => confirm('Да вземеш контрола обратно от съдията?') && api('matchRevoke') }, '↩ Вземи контрола')) : '',
       h('datalist', { id: 'mtNames' }, names.map((n) => h('option', { value: n }))),
       h('datalist', { id: 'mtStages' }, F.stages.map((r) => h('option', { value: r }))),
       h('div', { class: 'inline' },

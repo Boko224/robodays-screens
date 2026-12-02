@@ -85,7 +85,7 @@
     fillCats();
     // don't rebuild while the judge is typing
     const a = document.activeElement;
-    if (a && $('list').contains(a) && /INPUT|SELECT/.test(a.tagName) && a.type !== 'checkbox') return;
+    if (a && $('work').contains(a) && /INPUT|SELECT/.test(a.tagName) && a.type !== 'checkbox') return;
     render();
   };
   $('search').addEventListener('input', render);
@@ -97,6 +97,13 @@
     $('setup').hidden = true; $('work').hidden = false; $('switch').hidden = false;
     $('hdCat').textContent = c.name + (c.group ? ` (${c.group})` : '');
     $('hdName').textContent = '⚖️ ' + name;
+    // two tabs: results (points/times/jury) and the live match
+    $('tabResults').classList.toggle('active', tab === 'results');
+    $('tabMatch').classList.toggle('active', tab === 'match');
+    $('tabMatch').textContent = state.matchControl?.judge === name ? '🔴 Мач на живо' : '🥊 Мач на живо';
+    $('resultsView').hidden = tab !== 'results';
+    $('matchView').hidden = tab !== 'match';
+    if (tab === 'match') { renderMatchView(c); return; }
     const q = $('search').value.trim().toLowerCase();
     const rows = c.rows.filter((r) => !q || r.name.toLowerCase().includes(q));
     const jury = c.format === 'jury';
@@ -167,6 +174,152 @@
           toast(`Оценката за ${r.name} е записана`);
         },
       }, mine ? 'Обнови оценката' : 'Запиши оценката'));
+  }
+
+  // ---------- live match: request → control panel approves → this judge runs it ----------
+  let tab = localStorage.getItem('judgeTab') || 'results';
+  const setTab = (t) => { tab = t; localStorage.setItem('judgeTab', t); render(); };
+  $('tabResults').addEventListener('click', () => setTab('results'));
+  $('tabMatch').addEventListener('click', () => setTab('match'));
+
+  const FMT = { // same formats as the control panel (regulations)
+    sumo: { players: 2, stages: ['Групова фаза', '1/8 финал', '1/4 финал', 'Полуфинал', 'Малък финал', 'Финал'], timers: [[180, '3:00']], unit: 'рунда' },
+    football: { players: 2, stages: ['Групова фаза', '1/8 финал', '1/4 финал', 'Полуфинал', 'Малък финал', 'Финал'], timers: [[180, '3:00'], [120, '2:00']], unit: 'гола' },
+    timed: { players: 1, stages: ['Квалификации', 'Финал'], timers: [[0, '⏱']] },
+    rally: { players: 4, stages: ['Рунд 1', 'Рунд 2', 'Рунд 3', 'Полуфинал', 'Финал'], timers: [[180, '3:00'], [60, '1:00']] },
+    jury: { players: 1, stages: ['Хардуерни проекти', 'Софтуерни проекти'], timers: [[0, '⏱'], [300, '5:00'], [600, '10:00']] },
+  };
+  const req = { stage: '', names: ['', '', '', ''] }; // request form draft
+  const pad2 = (n) => String(n).padStart(2, '0');
+  let clockOffset = 0;
+  es.addEventListener('message', () => { if (state) clockOffset = state.serverTime - Date.now(); });
+  function timerView() {
+    const m = state.match, t = m.timer;
+    const e = Math.max(0, t.elapsed + (t.running ? Date.now() + clockOffset - t.startedAt : 0));
+    if (!t.duration) {
+      const lim = (cat()?.limit || 0) * 1000;
+      return { text: `${Math.floor(e / 60000)}:${pad2(Math.floor(e / 1000) % 60)}.${Math.floor(e / 100) % 10}`, cls: m.format === 'timed' && lim && e >= lim ? 'over' : '' };
+    }
+    const left = Math.max(0, t.duration * 1000 - e), s = Math.ceil(left / 1000);
+    return { text: `${Math.floor(s / 60)}:${pad2(s % 60)}`, cls: left === 0 ? 'over' : left <= 10000 ? 'warn' : '' };
+  }
+  setInterval(() => {
+    const el = document.getElementById('jTimer');
+    if (el && state) { const v = timerView(); el.textContent = v.text; el.className = 'timer ' + v.cls; }
+  }, 200);
+
+  function renderMatchView(c) {
+    const view = $('matchView');
+    const ctl = state.matchControl;
+    const mine = ctl?.judge === name;
+    if (mine) { view.replaceChildren(...liveControls()); return; }
+    const myReq = state.matchRequests.find((r) => r.judge === name);
+    const fmt = FMT[c.format] ? c.format : 'sumo';
+    const F = FMT[fmt];
+    const parts = [];
+    if (ctl) parts.push(h('div', { class: 'card muted' }, `В момента мачът на живо се води от ⚖️ ${ctl.judge}. Можеш да изпратиш заявка — управлението ще реши.`));
+    if (myReq?.status === 'pending') {
+      parts.push(h('div', { class: 'card wait' },
+        h('b', {}, '⏳ Чака одобрение от управлението…'),
+        h('div', { class: 'muted' }, [c.name, myReq.stage].filter(Boolean).join(' · ') + ' — ' + myReq.names.filter(Boolean).join(' vs ')),
+        h('button', { class: 'sm', style: 'margin-top:12px', onclick: () => api('matchCancelRequest') }, 'Откажи заявката')));
+      view.replaceChildren(...parts);
+      return;
+    }
+    if (myReq?.status === 'rejected') parts.push(h('div', { class: 'card', style: 'border-color:#ec011e' }, '✕ Управлението отказа заявката. Можеш да изпратиш нова.'));
+    // request form
+    const names = c.rows.map((r) => r.name);
+    const count = F.players;
+    parts.push(h('div', { class: 'card' },
+      h('h1', {}, '📨 Заявка за мач на живо'),
+      h('datalist', { id: 'jNames' }, names.map((n) => h('option', { value: n }))),
+      h('label', {}, 'Етап'),
+      h('div', { class: 'chips' }, F.stages.map((s) => h('button', { class: 'chip' + (req.stage === s ? ' active' : ''), onclick: () => { req.stage = s; render(); } }, s))),
+      h('label', {}, fmt === 'timed' ? 'Робот на старт' : fmt === 'jury' ? 'Проект' : 'Участници'),
+      ...Array.from({ length: count }, (_, i) => {
+        const inp = h('input', { list: 'jNames', value: req.names[i], placeholder: count === 4 ? `Робот ${i + 1}${i ? ' (по желание)' : ''}` : `Участник ${i + 1}`, style: 'margin-top:6px' });
+        inp.addEventListener('input', () => { req.names[i] = inp.value; });
+        return inp;
+      }),
+      h('button', {
+        class: 'primary big', onclick: async () => {
+          const list = req.names.slice(0, count).map((n) => n.trim());
+          if (!list.some(Boolean)) return alert('Въведи поне един участник.');
+          await api('matchRequest', { categoryId: c.id, stage: req.stage, names: list });
+          toast('Заявката е изпратена');
+        },
+      }, '📨 Поискай да пусна на живо'),
+      h('div', { class: 'muted', style: 'margin-top:8px' }, 'Мачът излиза на екрана, след като управлението одобри. Тогава тук ще имаш таймера и точките.')));
+    view.replaceChildren(...parts);
+  }
+
+  // what the judge sees while running the approved match
+  function liveControls() {
+    const m = state.match;
+    const c = state.categories.find((x) => x.id === m.categoryId);
+    const fmt = FMT[m.format] ? m.format : 'sumo';
+    const F = FMT[fmt];
+    const t = m.timer;
+    const nameInput = (i, ph) => h('input', { value: m.players[i]?.name || '', placeholder: ph, list: 'jNames2', onchange: (e) => api('matchName', { i, name: e.target.value }) });
+    const win = (i) => h('button', { class: 'sm' + (m.winner === i ? ' on' : ''), onclick: () => api('matchWinner', { i: m.winner === i ? -1 : i }) }, '🏆');
+    const out = [
+      h('div', { class: 'card' },
+        h('div', { class: 'live-head' }, h('span', { class: 'live-dot' }, '● НА ЖИВО'), h('b', {}, [c?.name, m.stage].filter(Boolean).join(' · '))),
+        h('div', { class: 'muted', style: 'margin-top:4px' }, 'Ти водиш мача — промените излизат веднага на екрана.'),
+        h('datalist', { id: 'jNames2' }, (c?.rows || []).map((r) => h('option', { value: r.name }))),
+        h('div', { id: 'jTimer', class: 'timer' }, timerView().text),
+        h('div', { class: 'grid2' },
+          h('button', { class: 'big-btn ' + (t.running ? '' : 'primary'), onclick: () => api(t.running ? 'timerPause' : 'timerStart') }, t.running ? '⏸ Пауза' : '▶ Старт'),
+          h('button', { class: 'big-btn', onclick: () => api('timerReset') }, '↺ Нулирай')),
+        F.timers.length > 1 ? h('div', { class: 'chips', style: 'margin-top:8px' }, F.timers.map(([d, l]) => h('button', { class: 'chip' + (t.duration === d ? ' active' : ''), onclick: () => api('timerSet', { duration: d }) }, l))) : ''),
+    ];
+    if (fmt === 'sumo' || fmt === 'football') {
+      const side = (i, ph) => {
+        const p = m.players[i] || {};
+        return h('div', { class: 'side' + (m.winner === i ? ' win' : '') },
+          nameInput(i, ph),
+          h('div', { class: 'score' }, p.score ?? 0),
+          h('div', { class: 'grid2' },
+            h('button', { class: 'big-btn', onclick: () => api('matchScore', { i, delta: -1 }) }, '−'),
+            h('button', { class: 'big-btn primary', onclick: () => api('matchScore', { i, delta: 1 }) }, '+')),
+          h('div', { class: 'grid3' },
+            win(i),
+            fmt === 'football' ? h('button', { class: 'sm', onclick: () => api('matchCard', { i, color: 'yellow', delta: 1 }) }, `🟨${p.yellow || 0}`) : '',
+            fmt === 'football' ? h('button', { class: 'sm', onclick: () => api('matchCard', { i, color: 'red', delta: 1 }) }, `🟥${p.red || 0}`) : ''));
+      };
+      out.push(h('div', { class: 'card' }, h('div', { class: 'grid2' }, side(0, 'Участник 1'), side(1, 'Участник 2')),
+        fmt === 'sumo'
+          ? h('div', { class: 'row', style: 'margin-top:10px' }, h('b', { class: 'grow' }, `Рунд ${m.round} · ${F.unit}: до 2`), h('button', { onclick: () => api('matchRound', { delta: 1 }) }, '⏭ Следващ рунд'))
+          : h('div', { class: 'chips', style: 'margin-top:10px' }, [['', 'Редовно 3:00'], ['overtime', 'Продължение 2:00'], ['penalties', 'Дузпи']].map(([v, l]) =>
+            h('button', { class: 'chip' + ((m.phase || '') === v ? ' active' : ''), onclick: () => api('matchPhase', { phase: v }) }, l)))));
+    } else if (fmt === 'rally') {
+      out.push(h('div', { class: 'card' }, m.players.map((p, i) => h('div', { class: 'side' + (m.winner === i ? ' win' : ''), style: 'margin-bottom:8px' },
+        h('div', { class: 'row' }, h('div', { class: 'grow' }, nameInput(i, `Робот ${i + 1}`)), h('b', { style: 'font-size:28px;color:var(--green)' }, String(p.score).replace('.', ','))),
+        h('div', { class: 'grid3' },
+          h('button', { class: 'primary', onclick: () => api('matchScore', { i, delta: 1 }) }, '+1'),
+          h('button', { onclick: () => api('matchScore', { i, delta: -1 }) }, '−1'),
+          h('button', { onclick: () => api('matchScore', { i, delta: -0.5 }) }, '−0,5')),
+        win(i)))));
+    } else if (fmt === 'timed') {
+      const p = m.players[0] || { attempts: [] };
+      out.push(h('div', { class: 'card' },
+        nameInput(0, 'Робот на старт'),
+        h('div', { class: 'row', style: 'margin-top:10px' }, h('b', { class: 'grow' }, `Опит ${m.round} / 3`), m.pen ? h('span', { class: 'muted' }, `+${m.pen} s`) : ''),
+        h('div', { class: 'grid2', style: 'margin-top:8px' },
+          h('button', { class: 'big-btn primary', onclick: () => api('attemptFinish', { dnf: false }) }, '🏁 Финиш'),
+          h('button', { class: 'big-btn', onclick: () => api('attemptFinish', { dnf: true }) }, '✕ Не финишира')),
+        h('div', { class: 'grid2', style: 'margin-top:8px' },
+          c?.penalty ? h('button', { onclick: () => api('attemptPenalty', { delta: 1 }) }, `+${c.penalty} s намеса`) : h('span'),
+          h('button', { onclick: () => api('matchRound', { delta: 1 }) }, '⏭ Следващ опит')),
+        (p.attempts || []).map((x, k) => h('div', { class: 'att' }, h('span', {}, `Опит ${k + 1}`), h('b', {}, x.dnf ? 'не финишира' : (x.ms / 1000).toFixed(2) + ' s')))));
+    } else {
+      out.push(h('div', { class: 'card' }, nameInput(0, 'Проект')));
+    }
+    out.push(h('div', { class: 'card' },
+      fmt !== 'jury' ? h('button', { class: 'primary big', style: 'margin-top:0', onclick: async () => { const r = await api('matchRecord'); toast('Записано: ' + r.note); } }, '📝 Запиши в класирането') : '',
+      h('button', { class: 'big', onclick: () => confirm('Изчисти участниците и резултата за следващ мач?') && api('matchNext') }, '⏭ Следващ мач (изчисти)'),
+      h('button', { class: 'big', style: 'border-color:#ec011e', onclick: () => confirm('Да приключиш и да върнеш управлението?') && api('matchRelease') }, '🏁 Приключи и върни управлението')));
+    return out;
   }
 
   // add participant
