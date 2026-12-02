@@ -149,7 +149,7 @@ function defaultState() {
     matchRequests: [], // { id, judge, categoryId, stage, names[], at, status: 'pending' | 'rejected' }
     matchControl: null, // { judge, since } — who runs the live match from /judge
     // registered teams; a team can take part in several categories (each has a leaderboard row linked by teamId)
-    teams: [], // { id, name, note }
+    teams: [], // { id, name, note (school/city), mentor, members: [names] }
   };
 }
 
@@ -399,6 +399,9 @@ function needDay(id) {
 // Time mode: empty = "no result yet" (null); points mode: empty = 0.
 const scoreValue = (c, v) => (c.mode === 'time' && (v === '' || v == null || Number(v) <= 0) ? null : num(v));
 // ---- teams ----
+// team members: list of names (array, or text with one name per line / commas), max 10
+const cleanMembers = (v) => (Array.isArray(v) ? v : String(v || '').split(/[\n,;]+/))
+  .map((x) => str(x, 80).trim()).filter(Boolean).slice(0, 10);
 const teamByName = (name) => state.teams.find((t) => t.name.trim().toLowerCase() === String(name).trim().toLowerCase());
 // make sure the team has a row in this category's leaderboard
 function joinCategory(c, t, by) {
@@ -522,7 +525,7 @@ function handleAction(a, notAuthed, judge = false) {
       const n = str(a.name, 100).trim();
       if (!n) throw { status: 400, message: 'Въведи име на отбора' };
       if (teamByName(n)) throw { status: 400, message: `Отбор „${n}“ вече съществува` };
-      const t = { id: uid(), name: n, note: str(a.note, 120) };
+      const t = { id: uid(), name: n, note: str(a.note, 120), mentor: str(a.mentor, 100).trim(), members: cleanMembers(a.members) };
       state.teams.push(t);
       for (const id of Array.isArray(a.categories) ? a.categories : []) {
         const c = state.categories.find((x) => x.id === id);
@@ -542,6 +545,8 @@ function handleAction(a, notAuthed, judge = false) {
         state.categories.forEach((c) => c.rows.forEach((r) => { if (r.teamId === t.id) r.name = n; })); // rename everywhere
       }
       if ('note' in a) t.note = str(a.note, 120);
+      if ('mentor' in a) t.mentor = str(a.mentor, 100).trim();
+      if ('members' in a) t.members = cleanMembers(a.members);
       break;
     }
     case 'teamJoin': { const t = state.teams.find((x) => x.id === a.teamId); if (!t) throw { status: 404, message: 'Няма такъв отбор' }; joinCategory(needCat(a.catId), t, by); break; }

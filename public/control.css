@@ -205,3 +205,15 @@ main { grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); }
 .team-row .chips { flex-basis: 100%; }
 .tab.sm { padding: 3px 8px; font-size: 12px; }
 @media (min-width: 1680px) { #c-teams { order: 5; } }
+
+/* collapsible team cards */
+.team-card { border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
+.team-card[open] { border-color: var(--line-2); }
+.team-sum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; cursor: pointer; list-style: none; }
+.team-sum::-webkit-details-marker { display: none; }
+.team-sum::before { content: "▸"; color: var(--muted); }
+.team-card[open] > .team-sum::before { content: "▾"; }
+.team-name { font-weight: 800; }
+.team-cats { font-size: 12px; color: var(--green); flex: 1; min-width: 120px; }
+.team-body { padding: 4px 12px 12px; border-top: 1px solid var(--line); }
+.team-add > summary { cursor: pointer; }

@@ -336,20 +336,23 @@
       onpick(v.trim());
     });
   }
-  const teamDraft = { name: '', note: '', cats: new Set(), q: '' };
+  const teamDraft = { name: '', note: '', mentor: '', members: '', cats: new Set(), q: '' };
+  const openTeams = new Set(); // team cards the operator has expanded (kept across updates)
   const shortCat = (c) => c.name + (c.group ? ` (${c.group.replace(' група', '').slice(0, 1)})` : '');
   function renderTeams(root) {
     const teams = [...(state.teams || [])].sort((x, y) => x.name.localeCompare(y.name, 'bg'));
     const inCats = (t) => state.categories.filter((c) => c.rows.some((r) => r.teamId === t.id));
-    // add form
-    const name = h('input', { class: 'grow', placeholder: 'Име на отбора', value: teamDraft.name });
-    name.addEventListener('input', () => { teamDraft.name = name.value; });
-    const note = h('input', { placeholder: 'Училище / град (по желание)', value: teamDraft.note, style: 'width:220px' });
-    note.addEventListener('input', () => { teamDraft.note = note.value; });
+    const field = (key, ph, extra = {}) => {
+      const el = h(extra.tag || 'input', { placeholder: ph, rows: extra.rows, class: extra.cls || '' });
+      el.value = teamDraft[key];
+      el.addEventListener('input', () => { teamDraft[key] = el.value; });
+      return el;
+    };
+    const name = field('name', 'Име на отбора', { cls: 'grow' });
     const add = async () => {
       if (!teamDraft.name.trim()) return name.focus();
-      await api('teamAdd', { name: teamDraft.name.trim(), note: teamDraft.note.trim(), categories: [...teamDraft.cats] });
-      Object.assign(teamDraft, { name: '', note: '' }); teamDraft.cats.clear();
+      await api('teamAdd', { name: teamDraft.name.trim(), note: teamDraft.note.trim(), mentor: teamDraft.mentor.trim(), members: teamDraft.members, categories: [...teamDraft.cats] });
+      Object.assign(teamDraft, { name: '', note: '', mentor: '', members: '' }); teamDraft.cats.clear();
       toastMsg('Отборът е добавен'); render();
     };
     name.addEventListener('keydown', (e) => e.key === 'Enter' && add());
@@ -357,17 +360,29 @@
       class: 'tab' + (teamDraft.cats.has(c.id) ? ' active' : ''),
       onclick: (e) => { teamDraft.cats.has(c.id) ? teamDraft.cats.delete(c.id) : teamDraft.cats.add(c.id); e.target.classList.toggle('active'); },
     }, shortCat(c))));
-    // list (search filters without rebuilding the card)
+
+    // one collapsed line per team; click to expand and edit
     const list = h('div', { class: 'list' });
-    const fill = () => {
-      const q = teamDraft.q.trim().toLowerCase();
-      const shown = teams.filter((t) => !q || t.name.toLowerCase().includes(q) || (t.note || '').toLowerCase().includes(q));
-      list.replaceChildren(...(shown.length ? shown.map((t) => {
-        const mine = new Set(inCats(t).map((c) => c.id));
-        return h('div', { class: 'row team-row' },
-          h('input', { class: 'grow', value: t.name, title: 'Преименувай (сменя се навсякъде)', onchange: (e) => api('teamUpdate', { id: t.id, name: e.target.value }) }),
-          t.note ? h('span', { class: 'muted' }, t.note) : '',
-          h('div', { class: 'chips', style: 'margin:0' }, state.categories.map((c) => h('button', {
+    const teamCard = (t) => {
+      const mine = new Set(inCats(t).map((c) => c.id));
+      const upd = (patch) => api('teamUpdate', { id: t.id, ...patch });
+      const members = h('textarea', { rows: 3, placeholder: 'Участници — по един на ред' });
+      members.value = (t.members || []).join('\n');
+      members.addEventListener('change', () => upd({ members: members.value }));
+      const summary = h('summary', { class: 'team-sum' },
+        h('span', { class: 'team-name' }, t.name),
+        h('span', { class: 'team-cats' }, inCats(t).map((c) => c.name).join(' · ') || 'без категория'),
+        h('span', { class: 'muted' }, [t.mentor && '👤 ' + t.mentor, (t.members || []).length && `👥 ${t.members.length}`].filter(Boolean).join('  ')));
+      return h('details', { class: 'team-card', open: openTeams.has(t.id), ontoggle: (e) => { e.target.open ? openTeams.add(t.id) : openTeams.delete(t.id); } },
+        summary,
+        h('div', { class: 'team-body' },
+          h('div', { class: 'form' },
+            h('span', {}, 'Име'), h('input', { value: t.name, title: 'Преименувай (сменя се навсякъде)', onchange: (e) => upd({ name: e.target.value }) }),
+            h('span', {}, 'Училище / град'), h('input', { value: t.note || '', onchange: (e) => upd({ note: e.target.value }) }),
+            h('span', {}, 'Ментор'), h('input', { value: t.mentor || '', placeholder: 'Име на ментора', onchange: (e) => upd({ mentor: e.target.value }) }),
+            h('span', {}, 'Участници'), members),
+          h('div', { class: 'muted', style: 'margin:10px 0 6px' }, 'Категории:'),
+          h('div', { class: 'chips' }, state.categories.map((c) => h('button', {
             class: 'tab sm' + (mine.has(c.id) ? ' active' : ''), title: mine.has(c.id) ? 'Махни от категорията' : 'Добави в категорията',
             onclick: () => {
               if (!mine.has(c.id)) return api('teamJoin', { teamId: t.id, catId: c.id });
@@ -376,18 +391,29 @@
               if (!hasResult || confirm(`„${t.name}“ има резултат в ${c.name} (${r.score}). Да го махна от категорията?`)) api('teamLeave', { teamId: t.id, catId: c.id });
             },
           }, shortCat(c)))),
-          h('button', { class: 'icon sm', title: 'Изтрий отбора', onclick: () => confirm(`Изтрий отбор „${t.name}“ от всички категории?`) && api('teamRemove', { id: t.id }) }, '✕'));
-      }) : [h('div', { class: 'empty' }, teams.length ? 'Няма такъв отбор.' : 'Още няма отбори — добави първия горе.')]));
+          h('div', { class: 'btns' },
+            h('button', { class: 'sm', onclick: () => confirm(`Изтрий отбор „${t.name}“ от всички категории?`) && api('teamRemove', { id: t.id }) }, '🗑 Изтрий отбора'))));
     };
-    const search = h('input', { class: 'grow', placeholder: `🔍 Търси сред ${teams.length} отбора`, value: teamDraft.q });
+    const fill = () => {
+      const q = teamDraft.q.trim().toLowerCase();
+      const hay = (t) => [t.name, t.note, t.mentor, ...(t.members || [])].join(' ').toLowerCase();
+      const shown = teams.filter((t) => !q || hay(t).includes(q));
+      list.replaceChildren(...(shown.length ? shown.map(teamCard) : [h('div', { class: 'empty' }, teams.length ? 'Няма такъв отбор.' : 'Още няма отбори — добави първия горе.')]));
+    };
+    const search = h('input', { class: 'grow', placeholder: `🔍 Търси сред ${teams.length} отбора (име, ментор, участник)`, value: teamDraft.q });
     search.addEventListener('input', () => { teamDraft.q = search.value; fill(); });
     fill();
     root.replaceChildren(
-      h('div', { class: 'access' },
-        h('div', { class: 'inline', style: 'margin:0' }, name, note),
-        h('div', { class: 'muted' }, 'Участва в:'),
+      h('details', { class: 'access team-add', open: !teams.length || !!teamDraft.name },
+        h('summary', {}, h('b', {}, '➕ Нов отбор')),
+        h('div', { class: 'form', style: 'margin-top:8px' },
+          h('span', {}, 'Име'), name,
+          h('span', {}, 'Училище / град'), field('note', 'по желание'),
+          h('span', {}, 'Ментор'), field('mentor', 'Име на ментора'),
+          h('span', {}, 'Участници'), field('members', 'По един на ред', { tag: 'textarea', rows: 3 })),
+        h('div', { class: 'muted', style: 'margin:8px 0 4px' }, 'Участва в:'),
         catChips,
-        h('div', {}, h('button', { class: 'primary', onclick: add }, '➕ Добави отбор'))),
+        h('div', { style: 'margin-top:8px' }, h('button', { class: 'primary', onclick: add }, '➕ Добави отбор'))),
       h('div', { class: 'inline' }, search),
       list);
   }
