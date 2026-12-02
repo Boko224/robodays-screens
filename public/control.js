@@ -823,7 +823,16 @@
   // ---------- settings ----------
   function renderSettings(root) {
     const s = state.settings;
-    root.replaceChildren(h('div', { class: 'form' },
+    // where the data survives a restart
+    const STORAGE = {
+      firebase: ['ok', '💾 Данните се пазят във Firebase — оцеляват рестарт.'],
+      'firebase-error': ['bad', '⚠ Firebase не работи: ' + (state.storageError || 'неизвестна грешка') + ' — данните са само на диска.'],
+      disk: ['', '💾 Данните се пазят само на диска на сървъра (локално е ОК; в Render се губят при рестарт).'],
+    };
+    const [cls, text] = STORAGE[state.storage] || STORAGE.disk;
+    root.replaceChildren(
+      h('div', { class: 'pill ' + cls, style: 'display:block;margin-bottom:12px;border-radius:10px;padding:8px 12px' }, text),
+      h('div', { class: 'form' },
       h('span', {}, 'Видео/снимки'),
       select([['contain', 'Цялото видео (с черни ленти)'], ['cover', 'Запълни екрана (изрязва краищата)']], s.fit, (e) => api('setSettings', { settings: { fit: e.target.value } })),
       h('span', {}, 'Преход (ms)'),

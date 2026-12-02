@@ -192,8 +192,54 @@ try {
 }
 let mediaVersion = 1;
 
+// ---------- online persistence: Firebase Firestore ----------
+// Render's free disk is wiped on every restart/deploy, so when FIREBASE_SERVICE_ACCOUNT
+// (the service-account JSON) is set, the whole state is also kept in Firestore:
+// one document robodays/state holding the state as a JSON string (no Firestore type limits).
+let cloudDoc = null;
+const cloud = { enabled: false, ok: false, error: '', savedAt: 0 };
+if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+  try {
+    const { initializeApp, cert } = require('firebase-admin/app');
+    const { getFirestore } = require('firebase-admin/firestore');
+    const app = initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
+    cloudDoc = getFirestore(app).collection('robodays').doc('state');
+    cloud.enabled = true;
+  } catch (e) {
+    cloud.error = 'Firebase ключът е невалиден: ' + e.message;
+    console.error(cloud.error);
+  }
+}
+async function cloudLoad() {
+  if (!cloudDoc) return;
+  try {
+    const snap = await cloudDoc.get();
+    if (snap.exists && snap.data()?.json) {
+      state = migrate(JSON.parse(snap.data().json));
+      console.log('  Състоянието е заредено от Firebase.');
+    } else {
+      console.log('  Firebase е празен — записвам текущото състояние.');
+      await cloudWrite();
+    }
+    cloud.ok = true;
+  } catch (e) {
+    cloud.error = 'Firebase не отговаря: ' + e.message;
+    console.error(cloud.error);
+  }
+}
+async function cloudWrite() {
+  if (!cloudDoc) return;
+  try {
+    await cloudDoc.set({ json: JSON.stringify(state), savedAt: Date.now() });
+    Object.assign(cloud, { ok: true, error: '', savedAt: Date.now() });
+  } catch (e) {
+    Object.assign(cloud, { ok: false, error: 'Записът във Firebase се провали: ' + e.message });
+    console.error(cloud.error);
+  }
+}
+
 // ---------- persistence ----------
-let saveTimer = null;
+let saveTimer = null, cloudTimer = null;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -203,7 +249,16 @@ function save() {
       fs.rename(tmp, STATE_FILE, (e) => e && console.error('Save failed:', e.message));
     });
   }, 300);
+  // cloud: at most one write per 1.5 s (bursts of clicks become one write)
+  if (cloudDoc && !cloudTimer) cloudTimer = setTimeout(() => { cloudTimer = null; cloudWrite(); }, 1500);
 }
+// Render stops the old instance on restart/deploy with SIGTERM — write pending changes first.
+async function flushAndExit() {
+  if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; await cloudWrite(); }
+  process.exit(0);
+}
+process.on('SIGTERM', flushAndExit);
+process.on('SIGINT', flushAndExit);
 
 // ---------- live clients (Server-Sent Events) ----------
 // Each client: { res, role: 'control'|'display'|'camera', peer, name, conn, lastSeen }
@@ -216,7 +271,9 @@ function publicState() {
     // conn changes on every reconnect, so displays know to set up a fresh video link
     if (c.role === 'camera') cameras.push({ id: c.peer, name: c.name, conn: c.conn });
   }
-  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, cameras, mediaVersion };
+  // storage: where the data survives — 'firebase' (ok), 'firebase-error', or 'disk' (local file only)
+  const storage = cloud.enabled ? (cloud.ok ? 'firebase' : 'firebase-error') : cloud.error ? 'firebase-error' : 'disk';
+  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, cameras, mediaVersion, storage, storageError: cloud.error };
 }
 function dropClient(c, event) {
   if (!clients.delete(c)) return;
@@ -834,13 +891,19 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-if (!state.current || !byId(state.current.id)) advance();
+// Load the saved state from Firebase (if configured) before accepting connections.
+(async () => {
+  await cloudLoad();
+  if (!state.current || !byId(state.current.id)) advance();
+  server.listen(PORT, '0.0.0.0', onListening);
+})();
 
-server.listen(PORT, '0.0.0.0', () => {
+function onListening() {
   const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
   console.log('\n  Сървърът работи!\n');
   console.log(`  Управление: http://localhost:${PORT}/control`);
   console.log(`  Дисплей:    http://localhost:${PORT}/display`);
   for (const ip of ips) console.log(`  От друг компютър в мрежата: http://${ip}:${PORT}/control  |  http://${ip}:${PORT}/display`);
   console.log(PIN ? '\n  Управлението е защитено с PIN.\n' : '\n  (Без PIN. За защита: set PIN=1234 преди старт.)\n');
-});
+  console.log(cloud.enabled ? (cloud.ok ? '  Данните се пазят и във Firebase.\n' : '  ⚠ ' + cloud.error + '\n') : '');
+}
