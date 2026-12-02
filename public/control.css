@@ -199,3 +199,9 @@ main { grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); }
   .tab { padding: 6px 9px; }
   .pin { font-size: 18px; }
 }
+
+/* ---------- teams registry ---------- */
+.team-row { flex-wrap: wrap; }
+.team-row .chips { flex-basis: 100%; }
+.tab.sm { padding: 3px 8px; font-size: 12px; }
+@media (min-width: 1680px) { #c-teams { order: 5; } }

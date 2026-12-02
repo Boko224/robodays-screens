@@ -85,7 +85,7 @@
     fillCats();
     // don't rebuild while the judge is typing
     const a = document.activeElement;
-    if (a && $('work').contains(a) && /INPUT|SELECT/.test(a.tagName) && a.type !== 'checkbox') return;
+    if (a && $('work').contains(a) && a.tagName === 'INPUT' && a.type !== 'checkbox') return; // don't wipe what is being typed
     render();
   };
   $('search').addEventListener('input', render);
@@ -107,7 +107,8 @@
     const q = $('search').value.trim().toLowerCase();
     const rows = c.rows.filter((r) => !q || r.name.toLowerCase().includes(q));
     const jury = c.format === 'jury';
-    $('newName').placeholder = jury ? 'Нов проект' : 'Нов участник';
+    $('newName').placeholder = jury ? 'Име на новия проект' : 'Име на новия отбор';
+    fillAddPicker();
     const list = $('list');
     if (!rows.length) { list.replaceChildren(h('div', { class: 'card muted' }, q ? 'Няма такъв участник.' : 'Още няма участници — добави отдолу.')); return; }
     // rank by current result
@@ -237,8 +238,8 @@
       h('div', { class: 'chips' }, F.stages.map((s) => h('button', { class: 'chip' + (req.stage === s ? ' active' : ''), onclick: () => { req.stage = s; render(); } }, s))),
       h('label', {}, fmt === 'timed' ? 'Робот на старт' : fmt === 'jury' ? 'Проект' : 'Участници'),
       ...Array.from({ length: count }, (_, i) => {
-        const inp = h('input', { list: 'jNames', value: req.names[i], placeholder: count === 4 ? `Робот ${i + 1}${i ? ' (по желание)' : ''}` : `Участник ${i + 1}`, style: 'margin-top:6px' });
-        inp.addEventListener('input', () => { req.names[i] = inp.value; });
+        const inp = teamSelect(req.names[i], names, count === 4 ? `Робот ${i + 1}${i ? ' (по желание)' : ''}` : `Участник ${i + 1}`, (v) => { req.names[i] = v; render(); });
+        inp.style.marginTop = '6px';
         return inp;
       }),
       h('button', {
@@ -260,7 +261,7 @@
     const fmt = FMT[m.format] ? m.format : 'sumo';
     const F = FMT[fmt];
     const t = m.timer;
-    const nameInput = (i, ph) => h('input', { value: m.players[i]?.name || '', placeholder: ph, list: 'jNames2', onchange: (e) => api('matchName', { i, name: e.target.value }) });
+    const nameInput = (i, ph) => teamSelect(m.players[i]?.name || '', (c?.rows || []).map((r) => r.name), ph, (v) => api('matchName', { i, name: v }));
     const win = (i) => h('button', { class: 'sm' + (m.winner === i ? ' on' : ''), onclick: () => api('matchWinner', { i: m.winner === i ? -1 : i }) }, '🏆');
     const out = [
       h('div', { class: 'card' },
@@ -322,12 +323,49 @@
     return out;
   }
 
-  // add participant
+  // ---------- dropdowns of registered teams ----------
+  function selectEl(opts, value, onchange) {
+    const s = h('select', { onchange }, opts.map(([v, l]) => h('option', { value: v }, l)));
+    s.value = value;
+    return s;
+  }
+  // a competitor: the category's teams, plus "other…" for an unregistered name
+  function teamSelect(value, names, placeholder, onpick) {
+    const opts = [['', `— ${placeholder} —`], ...names.map((n) => [n, n])];
+    if (value && !names.includes(value)) opts.push([value, value]);
+    opts.push(['__other', '✎ Друг отбор…']);
+    return selectEl(opts, value || '', (e) => {
+      let v = e.target.value;
+      if (v === '__other') { v = prompt('Име на отбора:', ''); if (v == null) { e.target.value = value || ''; return; } }
+      onpick(v.trim());
+    });
+  }
+  // "add participant": registered teams not yet in this category, or a new one
+  function fillAddPicker() {
+    const c = cat(); if (!c) return;
+    const inCat = new Set(c.rows.map((r) => r.teamId).filter(Boolean));
+    const free = (state.teams || []).filter((t) => !inCat.has(t.id)).sort((x, y) => x.name.localeCompare(y.name, 'bg'));
+    let pick = $('addPick');
+    if (!pick) { pick = h('select', { id: 'addPick', class: 'grow' }); $('newName').before(pick); pick.addEventListener('change', syncNew); }
+    const keep = pick.value;
+    pick.replaceChildren(h('option', { value: '' }, free.length ? `— избери отбор (${free.length}) —` : '— няма свободни отбори —'),
+      ...free.map((t) => h('option', { value: t.id }, t.name)), h('option', { value: '__new' }, c.format === 'jury' ? '➕ Нов проект…' : '➕ Нов отбор…'));
+    pick.value = [...pick.options].some((o) => o.value === keep) ? keep : free.length ? '' : '__new';
+    syncNew();
+  }
+  function syncNew() { $('newName').style.display = $('addPick')?.value === '__new' ? '' : 'none'; }
+
   $('add').addEventListener('click', async () => {
-    const n = $('newName').value.trim(); const c = cat();
-    if (!n || !c) return $('newName').focus();
-    if (c.rows.some((r) => r.name.toLowerCase() === n.toLowerCase())) return alert('Вече има такъв участник.');
-    await api('rowAdd', { catId: c.id, name: n });
+    const c = cat(); if (!c) return;
+    const pick = $('addPick');
+    const team = (state.teams || []).find((t) => t.id === pick?.value);
+    const n = team ? team.name : $('newName').value.trim();
+    if (!n) return (pick?.value === '__new' ? $('newName') : pick).focus();
+    if (team) await api('teamJoin', { teamId: team.id, catId: c.id });
+    else {
+      if (c.rows.some((r) => r.name.toLowerCase() === n.toLowerCase())) return alert('Вече има такъв участник.');
+      await api('rowAdd', { catId: c.id, name: n });
+    }
     $('newName').value = ''; toast('Добавен: ' + n);
   });
   $('newName').addEventListener('keydown', (e) => e.key === 'Enter' && $('add').click());

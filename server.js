@@ -36,7 +36,7 @@ const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule',
 // Иновативни решения: each criterion 0–10; projects new to RoboDays get +15 (regulations).
 const JURY_CRITERIA = 6, JURY_NEW_BONUS = 15;
 // What a judge (judge PIN) may do: only results in the leaderboards.
-const JUDGE_ACTIONS = new Set(['rowAdd', 'rowUpdate', 'rowDelta', 'jurySheet', 'matchRequest', 'matchCancelRequest', 'matchRelease']);
+const JUDGE_ACTIONS = new Set(['rowAdd', 'rowUpdate', 'rowDelta', 'jurySheet', 'matchRequest', 'matchCancelRequest', 'matchRelease', 'teamJoin', 'teamAdd']);
 // Running the live match: a judge may do these only after the control panel approved his request
 // (state.matchControl.judge === his name).
 const MATCH_ACTIONS = new Set(['matchName', 'matchScore', 'matchCard', 'matchWinner', 'matchRound', 'matchPhase',
@@ -148,6 +148,8 @@ function defaultState() {
     // judges ask to run a match; the control panel approves → that judge controls the live match
     matchRequests: [], // { id, judge, categoryId, stage, names[], at, status: 'pending' | 'rejected' }
     matchControl: null, // { judge, since } — who runs the live match from /judge
+    // registered teams; a team can take part in several categories (each has a leaderboard row linked by teamId)
+    teams: [], // { id, name, note }
   };
 }
 
@@ -182,6 +184,23 @@ function migrate(saved) {
   }
   for (const [name, mode] of CATEGORY_SEED) {
     if (!s.categories.some((c) => c.name === name)) s.categories.push(makeCategory(name, mode));
+  }
+  // team registry: build it from the participants already in the leaderboards (same name = same team)
+  if (!Array.isArray(s.teams)) s.teams = [];
+  for (const c of s.categories) {
+    for (const r of c.rows) {
+      if (r.teamId && s.teams.some((t) => t.id === r.teamId)) continue;
+      let t = s.teams.find((x) => x.name.trim().toLowerCase() === r.name.trim().toLowerCase());
+      if (!t) { t = { id: uid(), name: r.name.trim(), note: '' }; s.teams.push(t); }
+      // same team spelled differently: prefer the spelling with capitals ("Speedy" over "speedy")
+      if (t.name === t.name.toLowerCase() && r.name.trim() !== r.name.trim().toLowerCase()) t.name = r.name.trim();
+      r.teamId = t.id;
+    }
+  }
+  // every linked row shows its team's (single) name
+  for (const c of s.categories) for (const r of c.rows) {
+    const t = r.teamId && s.teams.find((x) => x.id === r.teamId);
+    if (t) r.name = t.name;
   }
   if (!Array.isArray(s.schedule)) s.schedule = d.schedule;
   delete s.leaderboard;
@@ -379,6 +398,23 @@ function needDay(id) {
 }
 // Time mode: empty = "no result yet" (null); points mode: empty = 0.
 const scoreValue = (c, v) => (c.mode === 'time' && (v === '' || v == null || Number(v) <= 0) ? null : num(v));
+// ---- teams ----
+const teamByName = (name) => state.teams.find((t) => t.name.trim().toLowerCase() === String(name).trim().toLowerCase());
+// make sure the team has a row in this category's leaderboard
+function joinCategory(c, t, by) {
+  let r = c.rows.find((x) => x.teamId === t.id) || c.rows.find((x) => !x.teamId && x.name.trim().toLowerCase() === t.name.toLowerCase());
+  if (!r) { r = { id: uid(), name: t.name, score: scoreValue(c, null), ...(by && { by }) }; c.rows.push(r); }
+  r.teamId = t.id; r.name = t.name;
+  return r;
+}
+// a typed name (match, rows) → registered team (created if new)
+function ensureTeam(name) {
+  const n = str(name, 100).trim();
+  if (!n) return null;
+  let t = teamByName(n);
+  if (!t) { t = { id: uid(), name: n, note: '' }; state.teams.push(t); }
+  return t;
+}
 const sortSlots = (d) => d.items.sort((a, b) => a.time.localeCompare(b.time, 'bg', { numeric: true }));
 function moveIn(list, id, dir) {
   const i = list.findIndex((x) => x.id === id);
@@ -473,14 +509,59 @@ function handleAction(a, notAuthed, judge = false) {
     case 'catMove': moveIn(state.categories, a.id, a.dir); break;
     case 'catReset': { const c = needCat(a.id); c.rows.forEach((r) => { r.score = scoreValue(c, null); }); break; }
     case 'rowAdd': {
+      // adding a participant = registering/linking a team and joining this category
       const c = needCat(a.catId);
-      c.rows.push({ id: uid(), name: str(a.name || 'Нов отбор', 100), score: scoreValue(c, a.score), ...(by && { by }) });
+      const t = ensureTeam(a.name || 'Нов отбор');
+      const r = joinCategory(c, t, by);
+      if (a.score !== undefined && a.score !== '') r.score = scoreValue(c, a.score);
       break;
     }
+
+    // ----- teams registry -----
+    case 'teamAdd': {
+      const n = str(a.name, 100).trim();
+      if (!n) throw { status: 400, message: 'Въведи име на отбора' };
+      if (teamByName(n)) throw { status: 400, message: `Отбор „${n}“ вече съществува` };
+      const t = { id: uid(), name: n, note: str(a.note, 120) };
+      state.teams.push(t);
+      for (const id of Array.isArray(a.categories) ? a.categories : []) {
+        const c = state.categories.find((x) => x.id === id);
+        if (c) joinCategory(c, t, by);
+      }
+      changed();
+      return { ok: true, id: t.id };
+    }
+    case 'teamUpdate': {
+      const t = state.teams.find((x) => x.id === a.id); if (!t) throw { status: 404, message: 'Няма такъв отбор' };
+      if ('name' in a) {
+        const n = str(a.name, 100).trim();
+        if (!n) throw { status: 400, message: 'Името не може да е празно' };
+        const other = teamByName(n);
+        if (other && other.id !== t.id) throw { status: 400, message: `Отбор „${n}“ вече съществува` };
+        t.name = n;
+        state.categories.forEach((c) => c.rows.forEach((r) => { if (r.teamId === t.id) r.name = n; })); // rename everywhere
+      }
+      if ('note' in a) t.note = str(a.note, 120);
+      break;
+    }
+    case 'teamJoin': { const t = state.teams.find((x) => x.id === a.teamId); if (!t) throw { status: 404, message: 'Няма такъв отбор' }; joinCategory(needCat(a.catId), t, by); break; }
+    case 'teamLeave': { const c = needCat(a.catId); c.rows = c.rows.filter((r) => r.teamId !== a.teamId); break; }
+    case 'teamRemove':
+      state.teams = state.teams.filter((t) => t.id !== a.id);
+      state.categories.forEach((c) => { c.rows = c.rows.filter((r) => r.teamId !== a.id); });
+      break;
     case 'rowUpdate': {
       const c = needCat(a.catId);
       const r = c.rows.find((x) => x.id === a.id); if (!r) break;
-      if ('name' in a) r.name = str(a.name, 100);
+      if ('name' in a) {
+        const n = str(a.name, 100).trim();
+        const t = r.teamId && state.teams.find((x) => x.id === r.teamId);
+        const other = teamByName(n);
+        if (t && n && (!other || other.id === t.id)) {
+          t.name = n; // linked team: the new name applies in every category
+          state.categories.forEach((cc) => cc.rows.forEach((x) => { if (x.teamId === t.id) x.name = n; }));
+        } else r.name = n;
+      }
       if ('score' in a) r.score = scoreValue(c, a.score);
       if (by) r.by = by;
       break;
@@ -640,11 +721,7 @@ function handleAction(a, notAuthed, judge = false) {
     case 'matchRecord': {
       // write the result into the category's leaderboard
       const m = state.match, c = needCat(m.categoryId);
-      const row = (name) => {
-        let r = c.rows.find((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase());
-        if (!r) { r = { id: uid(), name: name.trim(), score: scoreValue(c, null) }; c.rows.push(r); }
-        return r;
-      };
+      const row = (name) => joinCategory(c, ensureTeam(name)); // the team's row in this category (registered if new)
       const named = m.players.filter((p) => p.name.trim());
       if (!named.length) throw { status: 400, message: 'Няма участници' };
       let note = '';
