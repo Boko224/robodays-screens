@@ -293,7 +293,8 @@
     const retry = () => {
       if (cam.pc !== pc) return;
       closeCamera(cam);
-      setCamWait(cam, 'Връзката с камерата прекъсна — опитвам отново…');
+      // usually: phone and display are on different networks (no TURN relay)
+      setCamWait(cam, 'Няма връзка с камерата — телефонът и този компютър трябва да са в една мрежа. Опитвам отново…');
       setTimeout(() => { if (shown?.cam === cam) refreshCamera(shown); }, 1500);
     };
     pc.onconnectionstatechange = () => {

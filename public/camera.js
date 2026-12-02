@@ -164,7 +164,7 @@
     clearInterval(pingTimer);
     pingTimer = setInterval(async () => {
       if (!live) return;
-      const r = await fetch('/api/camera/ping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ peer }) })
+      const r = await fetch('/api/camera/ping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ peer, viewers: [...pcs.values()].filter((pc) => pc.connectionState === 'connected').length }) })
         .then((x) => x.json()).catch(() => null);
       if (r && !r.ok && live) reconnect();
     }, 5000);

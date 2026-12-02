@@ -296,7 +296,8 @@ function publicState() {
   for (const c of clients) {
     if (c.role === 'display') displays++;
     // conn changes on every reconnect, so displays know to set up a fresh video link
-    if (c.role === 'camera') cameras.push({ id: c.peer, name: c.name, conn: c.conn });
+    // viewers = displays the phone is actually streaming to (reported with its ping) — 0 while on screen = network problem
+    if (c.role === 'camera') cameras.push({ id: c.peer, name: c.name, conn: c.conn, viewers: c.viewers || 0 });
   }
   // storage: where the data survives — 'firebase' (ok), 'firebase-error', or 'disk' (local file only)
   const storage = cloud.enabled ? (cloud.ok ? 'firebase' : 'firebase-error') : cloud.error ? 'firebase-error' : 'disk';
@@ -960,9 +961,16 @@ const server = http.createServer(async (req, res) => {
       return res.end(svg);
     }
     if (p === '/api/camera/ping' && req.method === 'POST') {
-      const { peer } = await readJson(req);
-      let found = false;
-      for (const c of clients) if (c.role === 'camera' && c.peer === cleanId(peer)) { c.lastSeen = Date.now(); found = true; }
+      const { peer, viewers } = await readJson(req);
+      let found = false, changedViewers = false;
+      for (const c of clients) {
+        if (c.role === 'camera' && c.peer === cleanId(peer)) {
+          c.lastSeen = Date.now(); found = true;
+          const v = Math.max(0, Math.min(20, num(viewers)));
+          if (c.viewers !== v) { c.viewers = v; changedViewers = true; }
+        }
+      }
+      if (changedViewers) broadcast();
       return sendJson(res, 200, { ok: found }); // ok:false → the camera should reconnect
     }
     if (p === '/api/signal' && req.method === 'POST') {

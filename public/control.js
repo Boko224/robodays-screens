@@ -734,6 +734,9 @@
           const onAir = cur?.type === 'camera' && (cur.camera ? cur.camera === c.name : cams[0].id === c.id);
           return h('div', { class: 'row' + (onAir ? ' current' : '') },
             h('span', { class: 'badge camera' }, onAir ? '● на екрана' : 'свързана'),
+            // does the picture actually reach a display? (reported by the phone)
+            onAir ? h('span', { class: c.viewers ? 'pill ok' : 'pill bad', title: 'Дисплеи, които реално получават картината' },
+              c.viewers ? `✓ картина към ${c.viewers} дисплей` : '⚠ картината не стига до дисплея — различни мрежи?') : '',
             h('div', { class: 'grow' }, c.name),
             h('button', { class: 'primary sm', onclick: async () => api('play', { id: await cameraItem(c.name) }) }, '▶ Покажи сега'),
             h('button', { class: 'sm', onclick: async () => api('queueFirst', { id: await cameraItem(c.name) }) }, '⤴ Следващо'),
