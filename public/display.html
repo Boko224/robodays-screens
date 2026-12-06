@@ -20,11 +20,17 @@
   <div id="start">
     <div>
       <img src="/logo.png" alt="RoboDays '27">
-      <p>Кликни където и да е — цял екран и звук</p>
+      <form id="nameForm">
+        <label for="screenName">Име на този дисплей</label>
+        <input id="screenName" maxlength="40" placeholder="напр. Ляв екран" autocomplete="off" required>
+        <div id="screenPick"></div>
+        <button type="submit">▶ Старт — цял екран и звук</button>
+      </form>
       <small>Двоен клик по-късно превключва цял екран.</small>
     </div>
   </div>
   <div id="offline">● няма връзка</div>
+  <div id="screenTag"></div>
   <script src="/display.js"></script>
 </body>
 </html>

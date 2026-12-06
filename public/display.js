@@ -25,13 +25,37 @@
   function goFullscreen() {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   }
+  // Which screen this display is: a name typed at start (kept in this browser), or ?screen=Име in the link.
+  // The panel can then control each screen on its own or sync several to show the same.
+  // Kept per tab (sessionStorage), so two windows on one computer (one per monitor) can be different screens;
+  // localStorage only pre-fills the name last typed in this browser.
+  let screenName = (params.get('screen') || sessionStorage.getItem('screenName') || localStorage.getItem('screenName') || '').trim();
+  let screenId = previewMode ? params.get('screen') || '' : sessionStorage.getItem('screenId') || '';
   if (kiosk) { startEl.remove(); document.body.classList.add('started'); }
   else {
-    startEl.addEventListener('click', () => {
+    const input = document.getElementById('screenName');
+    input.value = screenName;
+    fetch('/api/screens').then((r) => r.json()).then((names) => {
+      const pick = document.getElementById('screenPick');
+      for (const n of names) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = n;
+        if (n.toLowerCase() === input.value.trim().toLowerCase()) b.className = 'on';
+        b.onclick = () => { input.value = n; pick.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); };
+        pick.append(b);
+      }
+    }).catch(() => {});
+    document.getElementById('nameForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) return;
+      if (name.toLowerCase() !== screenName.toLowerCase()) { screenId = ''; sessionStorage.removeItem('screenId'); }
+      screenName = name; localStorage.setItem('screenName', name);
       unlocked = true;
       startEl.remove();
       document.body.classList.add('started');
       goFullscreen();
+      connect();
       if (shown?.video) { shown.video.muted = !!shown.item.muted; shown.video.play().catch(() => {}); }
     });
   }
@@ -42,18 +66,48 @@
   // ---------- connection ----------
   let offlineTimer = null;
   const myPeer = 'disp-' + Math.random().toString(36).slice(2, 10);
-  const es = new EventSource(previewMode ? '/events?role=preview' : '/events?role=display&peer=' + myPeer);
-  es.addEventListener('signal', (e) => onSignal(JSON.parse(e.data)));
-  es.onmessage = (e) => {
-    clearTimeout(offlineTimer); offlineEl.classList.remove('on');
-    state = JSON.parse(e.data);
-    clockOffset = state.serverTime - Date.now();
-    apply();
-  };
-  es.onerror = () => {
-    clearTimeout(offlineTimer);
-    offlineTimer = setTimeout(() => offlineEl.classList.add('on'), 3000);
-  };
+  let es = null;
+  // Reconnects by hand (not EventSource's own retry) so it always sends the latest screen id.
+  function connect() {
+    es?.close();
+    es = new EventSource(previewMode ? '/events?role=preview'
+      : `/events?role=display&peer=${myPeer}&sid=${encodeURIComponent(screenId)}&screen=${encodeURIComponent(screenName)}`);
+    es.addEventListener('signal', (e) => onSignal(JSON.parse(e.data)));
+    es.addEventListener('screen', (e) => {
+      const s = JSON.parse(e.data);
+      const renamed = s.name !== screenName || s.id !== screenId;
+      screenId = s.id; screenName = s.name;
+      sessionStorage.setItem('screenId', s.id); sessionStorage.setItem('screenName', s.name); localStorage.setItem('screenName', s.name);
+      if (renamed || !connect.tagged) showTag();
+      connect.tagged = true;
+    });
+    es.onmessage = (e) => {
+      clearTimeout(offlineTimer); offlineEl.classList.remove('on');
+      state = project(JSON.parse(e.data));
+      clockOffset = state.serverTime - Date.now();
+      apply();
+    };
+    es.onerror = () => {
+      clearTimeout(offlineTimer);
+      offlineTimer = setTimeout(() => offlineEl.classList.add('on'), 3000);
+      es.close();
+      setTimeout(connect, 2000);
+    };
+  }
+  // The display's name in the corner for a few seconds, so it is clear which screen is which.
+  function showTag() {
+    const t = document.getElementById('screenTag');
+    t.textContent = '🖥 ' + screenName; t.classList.add('on');
+    clearTimeout(showTag.timer); showTag.timer = setTimeout(() => t.classList.remove('on'), 6000);
+  }
+  // Each screen has its own playback (or mirrors another); copy the one this display follows to the top level.
+  function project(s) {
+    const mine = s.screens?.find((x) => x.id === screenId) || s.screens?.[0];
+    if (!mine) return s;
+    const lead = (mine.link && s.screens.find((x) => x.id === mine.link)) || mine;
+    return { ...s, current: lead.current, upNext: lead.upNext, queue: lead.queue, autoAdvance: lead.autoAdvance, blackout: lead.blackout };
+  }
+  if (kiosk) connect();
 
   const mediaUrl = (src) => '/media/' + encodeURIComponent(src);
   const itemById = (id) => state.playlist.find((i) => i.id === id);

@@ -131,10 +131,13 @@
   }
   function updateOnAir() {
     if (!state) return;
-    const cur = state.current && state.playlist.find((i) => i.id === state.current.id);
     const name = $('name').value.trim() || 'Камера';
     const first = state.cameras?.[0];
-    const mine = cur?.type === 'camera' && (cur.camera ? cur.camera === name : first?.id === peer);
+    // on air if any screen (each has its own playback) shows this camera
+    const mine = (state.screens || []).some((s) => {
+      const cur = !s.link && s.current && state.playlist.find((i) => i.id === s.current.id);
+      return cur?.type === 'camera' && (cur.camera ? cur.camera === name : first?.id === peer);
+    });
     $('onair').hidden = !mine;
   }
 

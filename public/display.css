@@ -307,6 +307,20 @@ body.has-ticker #ticker { display: flex; }
 }
 #start img { width: min(45vw, 80vh); }
 #start p { font-size: 3vh; font-weight: 800; color: var(--plum); text-transform: uppercase; margin: 4vh 0 1vh; }
+#start { cursor: default; }
+#nameForm { display: flex; flex-direction: column; align-items: center; gap: 1.4vh; margin: 4vh 0 2vh; }
+#nameForm label { font-size: 2.6vh; font-weight: 800; color: var(--plum); text-transform: uppercase; }
+#nameForm input { font: inherit; font-size: 3vh; font-weight: 700; padding: 1vh 2vh; width: min(60vw, 50vh); text-align: center;
+  border: .3vh solid var(--plum); border-radius: 1.2vh; color: var(--plum); background: #fff; }
+#screenPick { display: flex; flex-wrap: wrap; gap: 1vh; justify-content: center; max-width: 70vw; }
+#screenPick button { font: inherit; font-size: 1.9vh; font-weight: 700; padding: .6vh 1.6vh; border-radius: 99px; cursor: pointer;
+  border: .2vh solid var(--green); background: #fff; color: var(--green); }
+#screenPick button.on { background: var(--green); color: #fff; }
+#nameForm button[type=submit] { font: inherit; font-size: 2.6vh; font-weight: 800; padding: 1.2vh 3.5vh; border: 0; border-radius: 1.2vh;
+  background: var(--green); color: #fff; cursor: pointer; text-transform: uppercase; }
+#screenTag { position: fixed; left: 1vw; top: 1vh; z-index: 60; font-size: 2vh; font-weight: 800; color: #fff; background: var(--plum);
+  padding: .5vh 1.4vh; border-radius: 99px; opacity: 0; transition: opacity .6s; pointer-events: none; }
+#screenTag.on { opacity: .9; }
 #start small { color: var(--green); font-size: 2vh; font-weight: 700; }
 #offline { position: fixed; right: 1vw; top: 1vh; z-index: 60; font-size: 1.6vh; font-weight: 700; color: var(--red); opacity: 0; transition: opacity .5s; }
 #offline.on { opacity: .8; }

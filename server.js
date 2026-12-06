@@ -125,6 +125,11 @@ const seedSchedule = () => [
 
 const bannerItem = () => ({ id: uid(), type: 'banner', title: 'Банер', body: 'Добре дошли!', duration: 10, enabled: true });
 
+// auto = the default screen nobody has named yet (the first display that picks a name takes it over)
+function newScreen(id, name, auto = false, link = null) {
+  return { id, name, auto, link, current: null, queue: [], autoAdvance: true, blackout: false };
+}
+
 function defaultState() {
   return {
     playlist: [
@@ -132,10 +137,8 @@ function defaultState() {
       { id: uid(), type: 'schedule', title: 'Програма (днешният ден)', dayId: 'auto', duration: 20, enabled: true },
       { id: uid(), type: 'leaderboard', title: 'Класиране – всички категории', categoryId: 'all', duration: 12, limit: 0, enabled: true },
     ],
-    current: null,
-    queue: [],
-    autoAdvance: true,
-    blackout: false,
+    // every named display ("screen") has its own playback; link = id of the screen it mirrors (shows the same)
+    screens: [newScreen('main', 'Екран 1', true)],
     ticker: { enabled: false, text: '', withLeaderboard: true },
     categories: seedCategories(),
     schedule: seedSchedule(),
@@ -202,6 +205,13 @@ function migrate(saved) {
     const t = r.teamId && s.teams.find((x) => x.id === r.teamId);
     if (t) r.name = t.name;
   }
+  // single playback from older versions → the first screen
+  if (!Array.isArray(saved.screens) || !saved.screens.length) {
+    const main = newScreen('main', 'Екран 1', true);
+    Object.assign(main, { current: saved.current || null, queue: saved.queue || [], autoAdvance: saved.autoAdvance ?? true, blackout: !!saved.blackout });
+    s.screens = [main];
+  }
+  for (const k of ['current', 'queue', 'autoAdvance', 'blackout', 'upNext']) delete s[k];
   if (!Array.isArray(s.schedule)) s.schedule = d.schedule;
   delete s.leaderboard;
   for (const it of s.playlist) {
@@ -292,16 +302,17 @@ process.on('SIGINT', flushAndExit);
 const clients = new Set();
 function publicState() {
   let displays = 0;
-  const cameras = [];
+  const cameras = [], perScreen = {};
   for (const c of clients) {
-    if (c.role === 'display') displays++;
+    if (c.role === 'display') { displays++; perScreen[c.screen] = (perScreen[c.screen] || 0) + 1; }
     // conn changes on every reconnect, so displays know to set up a fresh video link
     // viewers = displays the phone is actually streaming to (reported with its ping) — 0 while on screen = network problem
     if (c.role === 'camera') cameras.push({ id: c.peer, name: c.name, conn: c.conn, viewers: c.viewers || 0 });
   }
   // storage: where the data survives — 'firebase' (ok), 'firebase-error', or 'disk' (local file only)
   const storage = cloud.enabled ? (cloud.ok ? 'firebase' : 'firebase-error') : cloud.error ? 'firebase-error' : 'disk';
-  return { ...state, upNext: peekNext(), serverTime: Date.now(), displays, cameras, mediaVersion, storage, storageError: cloud.error };
+  const screens = state.screens.map((s) => ({ ...s, upNext: s.link ? null : peekNext(s), displays: perScreen[s.id] || 0 }));
+  return { ...state, screens, serverTime: Date.now(), displays, cameras, mediaVersion, storage, storageError: cloud.error };
 }
 function dropClient(c, event) {
   if (!clients.delete(c)) return;
@@ -333,37 +344,79 @@ setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 20000
 
 // ---------- playback logic ----------
 const byId = (id) => state.playlist.find((i) => i.id === id);
-function cleanQueue() { state.queue = state.queue.filter((id) => byId(id)); }
+function cleanQueue(s) { s.queue = s.queue.filter((id) => byId(id)); }
 
-function nextInPlaylist() {
+// ----- screens -----
+const screenById = (id) => state.screens.find((s) => s.id === id);
+// the screen whose playback this one shows (itself, or the one it is synced to)
+function leaderOf(id) {
+  const s = screenById(id) || state.screens[0];
+  return (s.link && screenById(s.link)) || s;
+}
+const leaders = () => state.screens.filter((s) => !s.link || !screenById(s.link));
+// A display connects with its name (and the id it was given before, so a rename in the panel sticks).
+function screenFor(sid, name) {
+  let s = screenById(sid);
+  if (s) return s;
+  name = String(name || '').trim().slice(0, 40);
+  if (!name) return state.screens[0];
+  s = state.screens.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (s) return s;
+  const first = state.screens[0];
+  if (state.screens.length === 1 && first.auto) { first.name = name; first.auto = false; save(); return first; }
+  // a new display starts synced to the first screen, so it shows something right away
+  s = newScreen(uid(), name, false, leaderOf(first.id).id);
+  state.screens.push(s); save();
+  return s;
+}
+// Tell the display which screen it belongs to (after connecting, a rename or a removal).
+function sendScreen(c) {
+  const s = screenById(c.screen) || state.screens[0];
+  c.screen = s.id;
+  try { c.res.write(`event: screen\ndata: ${JSON.stringify({ id: s.id, name: s.name })}\n\n`); } catch {}
+}
+function linkScreen(id, toId) {
+  const s = screenById(id), to = leaderOf(toId);
+  if (!s || to.id === s.id) return;
+  s.link = to.id; s.queue = [];
+  for (const x of state.screens) if (x.link === s.id) x.link = to.id; // its followers follow the new leader
+}
+// Stop mirroring: keep showing the same item (same playId → no visible change), then go on independently.
+function unlinkScreen(s) {
+  const l = s.link && screenById(s.link);
+  s.link = null;
+  if (l) Object.assign(s, { current: l.current ? { ...l.current } : null, queue: [], autoAdvance: l.autoAdvance, blackout: l.blackout });
+}
+
+function nextInPlaylist(s) {
   const list = state.playlist;
   if (!list.length) return null;
-  const start = state.current ? list.findIndex((i) => i.id === state.current.id) : -1;
+  const start = s.current ? list.findIndex((i) => i.id === s.current.id) : -1;
   for (let k = 1; k <= list.length; k++) {
     const it = list[(start + k + list.length) % list.length];
     if (it.enabled) return it;
   }
   return null;
 }
-function peekNext() {
-  cleanQueue();
-  if (state.queue.length) return state.queue[0];
-  const n = nextInPlaylist();
+function peekNext(s) {
+  cleanQueue(s);
+  if (s.queue.length) return s.queue[0];
+  const n = nextInPlaylist(s);
   return n ? n.id : null;
 }
-function advance(id) {
-  cleanQueue();
+function advance(s, id) {
+  cleanQueue(s);
   let next = id;
   if (next) {
-    const qi = state.queue.indexOf(next);
-    if (qi >= 0) state.queue.splice(qi, 1);
-  } else if (state.queue.length) {
-    next = state.queue.shift();
+    const qi = s.queue.indexOf(next);
+    if (qi >= 0) s.queue.splice(qi, 1);
+  } else if (s.queue.length) {
+    next = s.queue.shift();
   } else {
-    const n = nextInPlaylist();
+    const n = nextInPlaylist(s);
     next = n && n.id;
   }
-  state.current = next && byId(next) ? { id: next, playId: uid(), startedAt: Date.now() } : null;
+  s.current = next && byId(next) ? { id: next, playId: uid(), startedAt: Date.now() } : null;
 }
 
 function sanitizeItem(src, base = {}) {
@@ -431,12 +484,15 @@ function handleAction(a, notAuthed, judge = false) {
   const t = a.type;
   if (t === 'ended') {
     // Sent by the display when an item finishes. Only advance if it is still current.
-    if (state.current && a.playId === state.current.playId && state.autoAdvance) { advance(); changed(); }
+    // Several screens can share a playId (just unsynced), so every one still showing it moves on.
+    const hit = leaders().filter((s) => s.current && a.playId === s.current.playId && s.autoAdvance);
+    if (hit.length) { hit.forEach((s) => advance(s)); changed(); }
     return { ok: true };
   }
   if (t === 'videoMeta') {
     // The display reports the real video length so the control panel can show progress.
-    if (state.current && a.playId === state.current.playId) { state.current.mediaDuration = num(a.duration); broadcast(); }
+    const hit = leaders().filter((s) => s.current && a.playId === s.current.playId);
+    if (hit.length) { hit.forEach((s) => { s.current.mediaDuration = num(a.duration); }); broadcast(); }
     return { ok: true };
   }
   const judgeRunsMatch = judge && MATCH_ACTIONS.has(t) && !!a.judge && state.matchControl?.judge === a.judge;
@@ -445,15 +501,57 @@ function handleAction(a, notAuthed, judge = false) {
   }
   const by = a.judge ? { name: str(a.judge, 40), at: Date.now() } : null; // judges page: who changed a result
 
+  const scr = leaderOf(a.screen); // playback actions act on the chosen screen (or the one it is synced to)
   switch (t) {
-    case 'next': advance(); break;
-    case 'play': if (!byId(a.id)) throw { status: 404, message: 'No such item' }; advance(a.id); break;
-    case 'queue': if (byId(a.id)) state.queue.push(a.id); break;
-    case 'queueFirst': if (byId(a.id)) state.queue.unshift(a.id); break;
-    case 'unqueue': state.queue.splice(Number(a.index), 1); break;
-    case 'clearQueue': state.queue = []; break;
-    case 'setAuto': state.autoAdvance = !!a.value; break;
-    case 'blackout': state.blackout = !!a.value; break;
+    case 'next': advance(scr); break;
+    case 'play': if (!byId(a.id)) throw { status: 404, message: 'No such item' }; advance(scr, a.id); break;
+    case 'queue': if (byId(a.id)) scr.queue.push(a.id); break;
+    case 'queueFirst': if (byId(a.id)) scr.queue.unshift(a.id); break;
+    case 'unqueue': scr.queue.splice(Number(a.index), 1); break;
+    case 'clearQueue': scr.queue = []; break;
+    case 'setAuto': scr.autoAdvance = !!a.value; break;
+    case 'blackout': scr.blackout = !!a.value; break;
+
+    // ----- screens -----
+    case 'screenRename': {
+      const s = screenById(a.id); const name = str(a.name, 40).trim();
+      if (!s || !name) break;
+      if (state.screens.some((x) => x !== s && x.name.toLowerCase() === name.toLowerCase())) throw { status: 400, message: 'Вече има екран с това име' };
+      s.name = name; s.auto = false;
+      for (const c of clients) if (c.role === 'display' && c.screen === s.id) sendScreen(c);
+      break;
+    }
+    case 'screenAdd': {
+      const name = str(a.name, 40).trim();
+      if (!name) throw { status: 400, message: 'Липсва име' };
+      if (state.screens.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw { status: 400, message: 'Вече има екран с това име' };
+      const s = newScreen(uid(), name);
+      Object.assign(s, { current: scr.current ? { ...scr.current } : null }); // starts with what the chosen screen shows
+      state.screens.push(s);
+      changed();
+      return { ok: true, id: s.id };
+    }
+    case 'screenRemove': {
+      const s = screenById(a.id);
+      if (!s || state.screens.length < 2) throw { status: 400, message: 'Трябва да остане поне един екран' };
+      const followers = state.screens.filter((x) => x.link === s.id);
+      if (followers.length) { // the first follower takes over its playback, the rest follow it
+        const heir = followers[0];
+        Object.assign(heir, { link: null, current: s.current, queue: s.queue, autoAdvance: s.autoAdvance, blackout: s.blackout });
+        followers.slice(1).forEach((x) => { x.link = heir.id; });
+      }
+      state.screens = state.screens.filter((x) => x !== s);
+      for (const c of clients) if (c.role === 'display' && c.screen === s.id) sendScreen(c);
+      break;
+    }
+    // link: screen id to mirror, or null/'' = play on its own
+    case 'screenLink': {
+      const s = screenById(a.id); if (!s) break;
+      if (a.to) linkScreen(s.id, a.to); else unlinkScreen(s);
+      break;
+    }
+    case 'screenSyncAll': { const to = leaderOf(a.to || a.screen); for (const s of state.screens) if (s !== to) linkScreen(s.id, to.id); break; }
+    case 'screenUnsyncAll': for (const s of state.screens) if (s.link) unlinkScreen(s); break;
 
     case 'addItem': {
       if (!ITEM_TYPES.has(a.item?.type)) throw { status: 400, message: 'Bad type' };
@@ -464,7 +562,7 @@ function handleAction(a, notAuthed, judge = false) {
         ...(a.item.type === 'camera' ? { muted: true, camera: '' } : {}),
       });
       state.playlist.push(item);
-      if (!state.current) advance();
+      for (const x of leaders()) if (!x.current) advance(x);
       changed();
       return { ok: true, id: item.id };
     }
@@ -476,8 +574,8 @@ function handleAction(a, notAuthed, judge = false) {
     }
     case 'removeItem': {
       state.playlist = state.playlist.filter((x) => x.id !== a.id);
-      if (state.current?.id === a.id) advance();
-      cleanQueue();
+      for (const x of leaders()) if (x.current?.id === a.id) advance(x);
+      state.screens.forEach(cleanQueue);
       break;
     }
     case 'moveItem': moveIn(state.playlist, a.id, a.dir); break;
@@ -783,7 +881,7 @@ function handleAction(a, notAuthed, judge = false) {
       state.matchRequests = state.matchRequests.filter((x) => x.id !== r.id);
       let it = state.playlist.find((i) => i.type === 'match');
       if (!it) { it = { id: uid(), type: 'match', title: 'Мач на живо', duration: 0, enabled: false }; state.playlist.push(it); }
-      if (a.show !== false) advance(it.id);
+      if (a.show !== false) advance(scr, it.id);
       break;
     }
     case 'matchReject': {
@@ -947,6 +1045,7 @@ const server = http.createServer(async (req, res) => {
       };
       // Same phone reconnecting (e.g. after changing network) replaces its old connection.
       if (role === 'camera') for (const c of clients) if (c.role === 'camera' && c.peer === client.peer) dropClient(c);
+      if (role === 'display') { client.screen = screenFor(cleanId(url.searchParams.get('sid')), url.searchParams.get('screen')).id; sendScreen(client); }
       clients.add(client);
       req.on('close', () => { if (clients.delete(client)) broadcast(); });
       broadcast(); // also updates the "displays/cameras connected" info for controls
@@ -990,6 +1089,8 @@ const server = http.createServer(async (req, res) => {
         cameraRequired: !!(CAMERA_PIN || PIN), cameraOk: cameraAuthed(req),
       });
     }
+    // names only, for the display's "which screen am I" picker
+    if (p === '/api/screens') return sendJson(res, 200, state.screens.filter((s) => !s.auto).map((s) => s.name));
     if (p === '/api/media' && req.method === 'GET') return sendJson(res, 200, listMedia());
     if (p === '/api/action' && req.method === 'POST') {
       const body = await readJson(req);
@@ -1034,7 +1135,7 @@ const server = http.createServer(async (req, res) => {
 // Load the saved state from Firebase (if configured) before accepting connections.
 (async () => {
   await cloudLoad();
-  if (!state.current || !byId(state.current.id)) advance();
+  for (const s of leaders()) if (!s.current || !byId(s.current.id)) advance(s);
   server.listen(PORT, '0.0.0.0', onListening);
 })();
 

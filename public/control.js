@@ -6,6 +6,7 @@
   let pin = localStorage.getItem('pin') || '';
   let selCat = sessionStorage.getItem('selCat') || '';
   let selDay = sessionStorage.getItem('selDay') || '';
+  let selScreen = localStorage.getItem('selScreen') || ''; // which display (screen) the playback controls act on
 
   const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач', raffle: 'томбола', sponsors: 'спонсори', qr: 'QR код' };
   const GROUPS = ['Младша група', 'Старша група'];
@@ -48,7 +49,7 @@
     const r = await fetch('/api/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Pin': pin },
-      body: JSON.stringify({ type, ...data }),
+      body: JSON.stringify({ type, screen: selScreen, ...data }),
     });
     if (r.status === 401) { askPin(); throw new Error('PIN'); }
     const j = await r.json().catch(() => ({}));
@@ -94,13 +95,29 @@
   const es = new EventSource('/events');
   es.onmessage = (e) => {
     const first = !state;
-    state = JSON.parse(e.data);
+    state = project(JSON.parse(e.data));
     clockOffset = state.serverTime - Date.now();
     if (state.mediaVersion !== mediaVersion) { mediaVersion = state.mediaVersion; loadMedia(); }
     else if (first) renderAddForm();
     render();
   };
   es.onerror = () => { const s = $('#status'); s.textContent = 'няма връзка със сървъра'; s.className = 'pill bad'; };
+
+  // Each screen has its own playback (or mirrors another one). The panel shows the chosen screen's
+  // playback at the top level (current / upNext / queue / auto / blackout) so the rest of the code stays the same.
+  const screenById = (id) => state.screens.find((x) => x.id === id);
+  const leadOf = (sc) => (sc.link && screenById(sc.link)) || sc;
+  function project(st) {
+    const sc = st.screens.find((x) => x.id === selScreen) || st.screens[0];
+    selScreen = sc.id;
+    const lead = (sc.link && st.screens.find((x) => x.id === sc.link)) || sc;
+    return { ...st, current: lead.current, upNext: lead.upNext, queue: lead.queue, autoAdvance: lead.autoAdvance, blackout: lead.blackout };
+  }
+  function chooseScreen(id) {
+    selScreen = id; localStorage.setItem('selScreen', id);
+    state = project(state);
+    render();
+  }
 
   // Don't rebuild a section while someone is typing in it; rebuild when they leave the field.
   function section(id, fn) {
@@ -115,6 +132,7 @@
     const s = $('#status');
     s.textContent = state.displays ? `✓ дисплей свързан${state.displays > 1 ? ` (${state.displays})` : ''}` : '⚠ няма отворен дисплей';
     s.className = 'pill ' + (state.displays ? 'ok' : 'bad');
+    section('screens', renderScreens);
     section('now', renderNow);
     section('playlist', renderPlaylist);
     section('queue', renderQueue);
@@ -144,12 +162,56 @@
     return api('play', { id: it.id });
   }
 
+  // ---------- screens (named displays): pick one to control, or sync several ----------
+  const dispCount = (n) => (n ? `● ${n} ${n === 1 ? 'дисплей' : 'дисплея'}` : 'няма отворен дисплей');
+  function renderScreens(root) {
+    const sel = screenById(selScreen), lead = leadOf(sel);
+    const others = state.screens.filter((x) => x !== sel);
+    const anyLinked = state.screens.some((x) => x.link);
+    const chips = h('div', { class: 'scr-chips' }, state.screens.map((sc) => {
+      const l = leadOf(sc);
+      return h('button', { class: 'scr' + (sc === sel ? ' sel' : '') + (sc.displays ? ' live' : ''), onclick: () => chooseScreen(sc.id) },
+        h('b', null, '🖥 ' + sc.name),
+        h('small', null, dispCount(sc.displays)),
+        l !== sc ? h('small', { class: 'scr-link' }, '🔗 = ' + l.name) : state.screens.some((x) => x.link === sc.id) ? h('small', { class: 'scr-link' }, '🔗 водещ') : '');
+    }));
+    const sync = sel.link
+      ? h('div', { class: 'scr-sync' },
+        h('span', { class: 'pill ok' }, `🔗 Показва същото като „${lead.name}“ — бутоните отдолу управляват и двата`),
+        h('button', { class: 'sm', onclick: () => api('screenLink', { id: sel.id, to: null }) }, '✂ Раздели'))
+      : others.length
+        ? h('div', { class: 'scr-sync' },
+          h('span', { class: 'muted' }, `Да показват същото като „${sel.name}“:`),
+          others.map((o) => h('label', { class: 'chk' },
+            h('input', { type: 'checkbox', checked: leadOf(o) === sel, onchange: (e) => api('screenLink', { id: o.id, to: e.target.checked ? sel.id : null }) }),
+            ' ' + o.name)))
+        : h('div', { class: 'muted' }, 'Отвори /display на друг компютър и му дай име — ще се появи тук и ще можеш да го управляваш отделно.');
+    root.replaceChildren(
+      h('h2', null, '🖥 Екрани ', h('small', null, 'избери кой екран управляваш')),
+      chips,
+      h('div', { class: 'scr-tools' },
+        h('input', { value: sel.name, title: 'Име на екрана', onchange: (e) => api('screenRename', { id: sel.id, name: e.target.value }).catch(() => render()) }),
+        sync),
+      h('div', { class: 'btns' },
+        others.length ? h('button', { onclick: () => api('screenSyncAll', { to: sel.id }) }, `🔗 Всички показват „${lead.name}“`) : '',
+        anyLinked ? h('button', { onclick: () => api('screenUnsyncAll') }, '✂ Всички поотделно') : '',
+        h('button', { onclick: async () => { const n = prompt('Име на новия екран:'); if (n?.trim()) chooseScreen((await api('screenAdd', { name: n.trim() })).id); } }, '➕ Нов екран'),
+        others.length ? h('button', { class: 'danger', onclick: () => confirm(`Премахни екран „${sel.name}“? Отворените на него дисплеи минават към друг екран.`) && api('screenRemove', { id: sel.id }) }, '✕ Премахни екрана') : ''));
+  }
+  // small "which screen" selector on top of the playlist
+  function screenPicker() {
+    if (state.screens.length < 2) return '';
+    return h('div', { class: 'inline scr-pick' }, h('span', { class: 'muted' }, 'Управляваш:'),
+      select(state.screens.map((sc) => [sc.id, '🖥 ' + sc.name + (sc.link ? ` (= ${leadOf(sc).name})` : '')]), selScreen, (e) => chooseScreen(e.target.value)));
+  }
+
   // ---------- now playing ----------
   // Live thumbnail: a silent, scaled-down copy of the display (doesn't count as a display, changes nothing).
   function thumb(which) {
     return h('div', { class: 'thumb', title: 'Преглед на дисплея' },
-      h('iframe', { src: '/display?preview=' + which, tabindex: '-1', loading: 'lazy', 'aria-hidden': 'true' }));
+      h('iframe', { src: previewUrl(which), 'data-which': which, tabindex: '-1', loading: 'lazy', 'aria-hidden': 'true' }));
   }
+  const previewUrl = (which) => `/display?preview=${which}&screen=${encodeURIComponent(selScreen)}`;
   function renderNow(root) {
     const cur = state.current && byId(state.current.id);
     const nxt = state.upNext && byId(state.upNext);
@@ -159,19 +221,24 @@
         h('div', { class: 'now-grid' },
           h('div', { class: 'now-box live' },
             h('div', { class: 'now-info' },
-              h('div', { class: 'label' }, '● НА ЕКРАНА'),
+              h('div', { class: 'label', id: 'curLabel' }, '● НА ЕКРАНА'),
               h('div', { class: 'big', id: 'curTitle' }),
               h('div', { class: 'muted', id: 'elapsed' }, ''),
               h('div', { class: 'bar' }, h('div', { id: 'progress' }))),
             thumb('current')),
           h('div', { class: 'now-box' },
             h('div', { class: 'now-info' },
-              h('div', { class: 'label' }, 'СЛЕДВА'),
+              h('div', { class: 'label', id: 'nextLabel' }, 'СЛЕДВА'),
               h('div', { class: 'big', id: 'nextTitle' }),
               h('div', { class: 'muted', id: 'nextFrom' })),
             thumb('next'))),
         h('div', { class: 'btns', id: 'nowBtns' }));
     }
+    // switched screen → point the thumbnails at it
+    root.querySelectorAll('iframe[data-which]').forEach((f) => { const u = previewUrl(f.dataset.which); if (f.getAttribute('src') !== u) f.src = u; });
+    const scName = state.screens.length > 1 ? ' — ' + screenById(selScreen).name.toUpperCase() : '';
+    $('#curLabel').textContent = '● НА ЕКРАНА' + scName;
+    $('#nextLabel').textContent = 'СЛЕДВА' + scName;
     $('#curTitle').textContent = cur ? label(cur) : '—';
     $('#nextTitle').textContent = nxt ? label(nxt) : '—';
     $('#nextFrom').textContent = state.queue.length ? 'от опашката' : 'от плейлиста';
@@ -182,7 +249,7 @@
         h('button', { class: 'danger' + (state.blackout ? ' on' : ''), onclick: () => api('blackout', { value: !state.blackout }) },
           state.blackout ? '⬛ Черен екран: ВКЛ — махни' : '⬛ Черен екран'),
         h('a', { class: 'btn', href: '/display', target: '_blank' }, '🖥 Отвори дисплея'),
-        h('a', { class: 'btn', href: '/display?preview=current', onclick: (e) => { e.preventDefault(); window.open('/display?preview=current', 'preview', 'width=960,height=540'); } }, '👁 Голям преглед'));
+        h('a', { class: 'btn', href: previewUrl('current'), onclick: (e) => { e.preventDefault(); window.open(previewUrl('current'), 'preview', 'width=960,height=540'); } }, '👁 Голям преглед'));
     tickProgress();
   }
   function tickProgress() {
@@ -205,9 +272,9 @@
   const dayOptions = () => [['auto', 'Днешният ден (по дата)'], ...state.schedule.map((d) => [d.id, d.title])];
 
   function renderPlaylist(root) {
-    if (!state.playlist.length) { root.replaceChildren(h('div', { class: 'empty' }, 'Плейлистът е празен. Добави елемент отдолу.')); return; }
+    if (!state.playlist.length) { root.replaceChildren(screenPicker(), h('div', { class: 'empty' }, 'Плейлистът е празен. Добави елемент отдолу.')); return; }
     const upd = (it, patch) => api('updateItem', { id: it.id, patch });
-    root.replaceChildren(h('div', { class: 'list' }, state.playlist.map((it, i) => {
+    root.replaceChildren(screenPicker(), h('div', { class: 'list' }, state.playlist.map((it, i) => {
       const isCur = state.current?.id === it.id, isNext = state.upNext === it.id;
       let extra = null;
       if (it.type === 'text') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'текст', onchange: (e) => upd(it, { body: e.target.value }) });
@@ -730,8 +797,10 @@
         location.protocol === 'https:' || location.hostname === 'localhost' ? '' : h('div', { class: 'muted' }, 'Камерата иска https:// — отвори онлайн адреса (' + url + ' няма да даде камера).')),
       cams.length
         ? h('div', { class: 'list' }, cams.map((c) => {
-          const cur = state.current && byId(state.current.id);
-          const onAir = cur?.type === 'camera' && (cur.camera ? cur.camera === c.name : cams[0].id === c.id);
+          const onAir = state.screens.some((sc) => {
+            const cur = !sc.link && sc.current && byId(sc.current.id);
+            return cur?.type === 'camera' && (cur.camera ? cur.camera === c.name : cams[0].id === c.id);
+          });
           return h('div', { class: 'row' + (onAir ? ' current' : '') },
             h('span', { class: 'badge camera' }, onAir ? '● на екрана' : 'свързана'),
             // does the picture actually reach a display? (reported by the phone)
