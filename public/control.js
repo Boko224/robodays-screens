@@ -127,6 +127,9 @@
     fn(root);
   }
   document.addEventListener('focusout', () => setTimeout(() => state && render(), 0));
+  // A dropdown is finished once a choice is made: let go of it so its card refreshes right away
+  // (otherwise e.g. the live match kept the old teams until you clicked somewhere else).
+  document.addEventListener('change', (e) => { if (e.target.tagName === 'SELECT') e.target.blur(); });
 
   function render() {
     const s = $('#status');
