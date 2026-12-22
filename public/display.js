@@ -109,7 +109,8 @@
   }
   if (kiosk) connect();
 
-  const mediaUrl = (src) => '/media/' + encodeURIComponent(src);
+  // Drive files carry a content tag, so a replaced file is fetched again and an unchanged one is not
+  const mediaUrl = (src) => '/media/' + encodeURIComponent(src) + (state?.mediaTags?.[src] ? '?v=' + state.mediaTags[src] : '');
   const itemById = (id) => state.playlist.find((i) => i.id === id);
   const transitionMs = () => Number(state?.settings?.transitionMs ?? 800);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };

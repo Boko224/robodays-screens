@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { createDrive, folderId } = require('./drive'); // videos/photos from a Google Drive folder
 const QRCode = require('qrcode'); // QR codes for the "QR код" slide (generated here, works offline)
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -152,6 +153,7 @@ function defaultState() {
     matchRequests: [], // { id, judge, categoryId, stage, names[], at, status: 'pending' | 'rejected' }
     matchControl: null, // { judge, since } — who runs the live match from /judge
     // registered teams; a team can take part in several categories (each has a leaderboard row linked by teamId)
+    drive: { folder: '' }, // Google Drive folder the videos/photos are read from
     teams: [], // { id, name, note (school/city), mentor, members: [names] }
   };
 }
@@ -212,6 +214,7 @@ function migrate(saved) {
     s.screens = [main];
   }
   for (const k of ['current', 'queue', 'autoAdvance', 'blackout', 'upNext']) delete s[k];
+  s.drive = { ...d.drive, ...saved.drive };
   if (!Array.isArray(s.schedule)) s.schedule = d.schedule;
   delete s.leaderboard;
   for (const it of s.playlist) {
@@ -228,6 +231,12 @@ try {
   state = defaultState();
 }
 let mediaVersion = 1;
+const drive = createDrive({
+  key: process.env.FIREBASE_SERVICE_ACCOUNT, dir: path.join(DATA_DIR, 'drive'), safeName,
+  isVideo: (n) => VIDEO_EXT.has(path.extname(n).toLowerCase()),
+  onChange: () => { mediaVersion++; broadcast(); },
+});
+setInterval(() => state.drive.folder && drive.sync(), 60000);
 
 // ---------- online persistence: Firebase Firestore ----------
 // Render's free disk is wiped on every restart/deploy, so when FIREBASE_SERVICE_ACCOUNT
@@ -312,7 +321,7 @@ function publicState() {
   // storage: where the data survives — 'firebase' (ok), 'firebase-error', or 'disk' (local file only)
   const storage = cloud.enabled ? (cloud.ok ? 'firebase' : 'firebase-error') : cloud.error ? 'firebase-error' : 'disk';
   const screens = state.screens.map((s) => ({ ...s, upNext: s.link ? null : peekNext(s), displays: perScreen[s.id] || 0 }));
-  return { ...state, screens, serverTime: Date.now(), displays, cameras, mediaVersion, storage, storageError: cloud.error };
+  return { ...state, screens, serverTime: Date.now(), displays, cameras, mediaVersion, mediaTags: drive.tags(), driveStatus: drive.status(), storage, storageError: cloud.error };
 }
 function dropClient(c, event) {
   if (!clients.delete(c)) return;
@@ -942,6 +951,14 @@ function handleAction(a, notAuthed, judge = false) {
       if ('transitionMs' in s) state.settings.transitionMs = Math.max(0, Math.min(5000, num(s.transitionMs)));
       break;
     }
+    case 'driveSet': {
+      const id = folderId(a.folder);
+      if (a.folder && !id) throw { status: 400, message: 'Това не прилича на линк към папка в Google Drive' };
+      state.drive.folder = id;
+      drive.setFolder(id); mediaVersion++;
+      break;
+    }
+    case 'driveSync': drive.sync(); return { ok: true };
     case 'deleteMedia': {
       const f = safeMediaPath(a.name);
       if (f) fs.unlink(f, () => { mediaVersion++; broadcast(); });
@@ -1014,13 +1031,14 @@ function serveFile(req, res, file, cache) {
 }
 
 function listMedia() {
-  return fs.readdirSync(MEDIA_DIR)
-    .filter((n) => !n.startsWith('.') && safeName(n) === n)
+  const local = fs.readdirSync(MEDIA_DIR)
+    .filter((n) => !n.startsWith('.') && safeName(n) === n && !drive.has(n)) // same name in Drive wins
     .map((n) => {
       const st = fs.statSync(path.join(MEDIA_DIR, n));
       const ext = path.extname(n).toLowerCase();
       return { name: n, size: st.size, kind: VIDEO_EXT.has(ext) ? 'video' : 'image', mtime: st.mtimeMs };
-    })
+    });
+  return [...drive.list(), ...local]
     .sort((a, b) => a.name.localeCompare(b.name, 'bg'));
 }
 
@@ -1080,7 +1098,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/pins') {
       // only for the control panel (main PIN): the PINs to hand out to judges and camera phones
       if (!authed(req)) return sendJson(res, 401, { error: 'PIN required' });
-      return sendJson(res, 200, { protected: !!PIN, judgePin: JUDGE_PIN || PIN, cameraPin: CAMERA_PIN || PIN });
+      return sendJson(res, 200, { protected: !!PIN, judgePin: JUDGE_PIN || PIN, cameraPin: CAMERA_PIN || PIN, driveEmail: drive.email() });
     }
     if (p === '/api/auth') {
       return sendJson(res, 200, {
@@ -1120,6 +1138,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (p.startsWith('/media/')) {
       let rel; try { rel = decodeURIComponent(p.slice(7)); } catch { rel = ''; }
+      if (drive.has(rel)) {
+        const cached = drive.localFile(rel);
+        // ?v=<content tag> in the address changes with the file, so browsers may keep it
+        if (cached) return serveFile(req, res, cached, url.searchParams.has('v') ? 'public, max-age=86400' : 'no-cache');
+        return await drive.stream(rel, req, res, MIME[path.extname(rel).toLowerCase()] || 'application/octet-stream');
+      }
       const f = safeJoin(MEDIA_DIR, rel);
       if (!f) { res.writeHead(404); return res.end(); }
       return serveFile(req, res, f, 'no-cache');
@@ -1136,6 +1160,7 @@ const server = http.createServer(async (req, res) => {
 (async () => {
   await cloudLoad();
   for (const s of leaders()) if (!s.current || !byId(s.current.id)) advance(s);
+  if (state.drive.folder) await Promise.race([drive.setFolder(state.drive.folder), new Promise((r) => setTimeout(r, 8000))]);
   server.listen(PORT, '0.0.0.0', onListening);
 })();
 

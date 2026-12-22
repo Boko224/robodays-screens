@@ -145,6 +145,7 @@
     renderRequests();
     section('announce', renderAnnounce);
     section('countdown', renderCountdown);
+    section('driveCtl', renderDrive);
     section('raffle', renderRaffle);
     section('sponsorsCtl', renderSponsorsCtl);
     section('categories', renderCategories);
@@ -974,6 +975,24 @@
   }
 
   // ---------- media ----------
+  // ---------- Google Drive folder ----------
+  function renderDrive(root) {
+    const D = state.driveStatus || {};
+    if (!D.enabled) { root.replaceChildren(h('div', { class: 'muted' }, '☁ Папката в Google Drive работи само на онлайн сайта.')); return; }
+    const email = pins?.driveEmail;
+    root.replaceChildren(h('div', { class: 'access' },
+      D.folder
+        ? h('div', { class: 'pill ' + (D.error ? 'bad' : 'ok'), style: 'border-radius:10px;padding:8px 12px' },
+          D.error ? '⚠ ' + D.error : D.folderName ? `☁ Drive: „${D.folderName}“ — ${D.count} файла` : '☁ Свързване с Drive…')
+        : h('div', { class: 'muted' }, 'Свържи папка в Google Drive — файловете в нея се появяват тук и не се губят.'),
+      h('div', { class: 'inline', style: 'margin:0' },
+        h('input', { class: 'grow', value: D.folder ? 'https://drive.google.com/drive/folders/' + D.folder : '', placeholder: 'Линк към папката в Drive', onchange: (e) => api('driveSet', { folder: e.target.value }).catch(() => {}) }),
+        D.folder ? h('a', { class: 'btn', href: 'https://drive.google.com/drive/folders/' + D.folder, target: '_blank' }, '📂 Отвори') : '',
+        D.folder ? h('button', { title: 'Провери за нови файлове (иначе — всяка минута)', onclick: () => api('driveSync') }, '↻ Обнови') : ''),
+      email && (D.error || !D.folder) ? h('div', { class: 'pin-line' }, 'Сподели папката (Viewer) с: ', h('b', {}, email),
+        h('button', { class: 'sm', onclick: () => navigator.clipboard?.writeText(email).then(() => toastMsg('Адресът е копиран')) }, '📋')) : ''));
+  }
+
   function renderMedia() {
     const root = $('#media');
     if (!state) return;
@@ -983,7 +1002,7 @@
       const inPlaylist = state.playlist.some((i) => i.src === m.name);
       return h('div', { class: 'row' },
         h('span', { class: 'badge ' + m.kind }, TYPE_LABEL[m.kind]),
-        h('div', { class: 'grow' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, fmtSize(m.size) + (inPlaylist ? ' · в плейлиста' : ''))),
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, fmtSize(m.size) + (m.drive ? ' · ☁ Drive' : ' · временно на сървъра') + (inPlaylist ? ' · в плейлиста' : ''))),
         m.kind === 'image' && h('button', {
           class: 'sm star' + (state.sponsors?.files.includes(m.name) ? ' on' : ''), title: 'Лого на спонсор (слайд „Спонсори“)',
           onclick: () => api('sponsorToggle', { name: m.name }),
@@ -995,7 +1014,7 @@
             api('queueFirst', { id });
           },
         }, '⤴ Следващо'),
-        h('button', { class: 'icon sm', title: 'Изтрий файла', onclick: () => confirm(`Изтрий файла „${m.name}“ от диска?`) && api('deleteMedia', { name: m.name }) }, '🗑'));
+        !m.drive && h('button', { class: 'icon sm', title: 'Изтрий файла', onclick: () => confirm(`Изтрий файла „${m.name}“ от диска?`) && api('deleteMedia', { name: m.name }) }, '🗑'));
     })));
   }
 
