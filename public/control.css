@@ -128,7 +128,6 @@ a.link { color: var(--green); font-weight: 700; word-break: break-all; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--green-dark); color: #fff; padding: 10px 18px; border-radius: 99px; font-weight: 800; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 20; }
 .toast.on { opacity: 1; }
 .badge.raffle { color: #fde047; } .badge.qr { color: #a7f3d0; } .badge.sponsors { color: #93c5fd; }
-button.star.on { background: rgba(250, 204, 21, .15); border-color: #facc15; color: #facc15; }
 .drawn { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .drawn span { padding: 3px 10px; border-radius: 99px; background: var(--raise); font-weight: 800; }
 .drawn span:first-child { background: var(--green-dark); color: #fff; }

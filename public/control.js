@@ -147,7 +147,6 @@
     section('countdown', renderCountdown);
     section('driveCtl', renderDrive);
     section('raffle', renderRaffle);
-    section('sponsorsCtl', renderSponsorsCtl);
     section('categories', renderCategories);
     section('teams', renderTeams);
     section('schedule', renderSchedule);
@@ -678,16 +677,6 @@
       R.drawn.length ? h('div', { class: 'drawn' }, [...R.drawn].reverse().map((d) => h('span', {}, d.name))) : '');
   }
 
-  // ---------- sponsors ----------
-  function renderSponsorsCtl(root) {
-    const S = state.sponsors;
-    root.replaceChildren(
-      h('h2', { class: 'mt' }, '⭐ Спонсори ', h('small', {}, 'маркирай логата със ★ в списъка горе')),
-      h('div', { class: 'inline' },
-        h('input', { class: 'grow', value: S.title, placeholder: 'Заглавие на слайда', onchange: (e) => api('sponsorsTitle', { title: e.target.value }) }),
-        h('button', { class: 'primary', disabled: !S.files.length, onclick: () => showOnScreen('sponsors', 'Спонсори') }, `▶ Покажи (${S.files.length})`)));
-  }
-
   // ---------- announcement ----------
   let annDraft = '';
   let annSecs = sessionStorage.getItem('annSecs') || '30';
@@ -1003,10 +992,6 @@
       return h('div', { class: 'row' },
         h('span', { class: 'badge ' + m.kind }, TYPE_LABEL[m.kind]),
         h('div', { class: 'grow' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, fmtSize(m.size) + (m.drive ? ' · ☁ Drive' : ' · временно на сървъра') + (inPlaylist ? ' · в плейлиста' : ''))),
-        m.kind === 'image' && h('button', {
-          class: 'sm star' + (state.sponsors?.files.includes(m.name) ? ' on' : ''), title: 'Лого на спонсор (слайд „Спонсори“)',
-          onclick: () => api('sponsorToggle', { name: m.name }),
-        }, '★ Спонсор'),
         h('button', { class: 'sm', onclick: () => api('addItem', { item: { type: m.kind, src: m.name, title: titleOf(m) } }) }, '➕ В плейлиста'),
         h('button', {
           class: 'sm', title: 'Пусни като следващо (без да влиза в цикъла)', onclick: async () => {
