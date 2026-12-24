@@ -967,31 +967,42 @@
   // ---------- Google Drive folder ----------
   function renderDrive(root) {
     const D = state.driveStatus || {};
+    // Files go into the Drive folder; uploading to the server itself is only for running without Drive.
+    $('#drop').style.display = D.enabled ? 'none' : '';
     if (!D.enabled) { root.replaceChildren(h('div', { class: 'muted' }, '☁ Папката в Google Drive работи само на онлайн сайта.')); return; }
     const email = pins?.driveEmail;
     root.replaceChildren(h('div', { class: 'access' },
       D.folder
         ? h('div', { class: 'pill ' + (D.error ? 'bad' : 'ok'), style: 'border-radius:10px;padding:8px 12px' },
-          D.error ? '⚠ ' + D.error : D.folderName ? `☁ Drive: „${D.folderName}“ — ${D.count} файла` : '☁ Свързване с Drive…')
+          D.error ? '⚠ ' + D.error : D.folderName ? `☁ Drive: „${D.folderName}“ — ${D.count} ${D.count === 1 ? 'файл' : 'файла'}` + (D.folders?.length ? `, ${D.folders.length} ${D.folders.length === 1 ? 'подпапка' : 'подпапки'}` : '') : '☁ Свързване с Drive…')
         : h('div', { class: 'muted' }, 'Свържи папка в Google Drive — файловете в нея се появяват тук и не се губят.'),
       h('div', { class: 'inline', style: 'margin:0' },
         h('input', { class: 'grow', value: D.folder ? 'https://drive.google.com/drive/folders/' + D.folder : '', placeholder: 'Линк към папката в Drive', onchange: (e) => api('driveSet', { folder: e.target.value }).catch(() => {}) }),
-        D.folder ? h('a', { class: 'btn', href: 'https://drive.google.com/drive/folders/' + D.folder, target: '_blank' }, '📂 Отвори') : '',
+        D.folder ? h('a', { class: 'btn', href: 'https://drive.google.com/drive/folders/' + D.folder, target: '_blank' }, '📂 Качи файлове в Drive') : '',
         D.folder ? h('button', { title: 'Провери за нови файлове (иначе — всяка минута)', onclick: () => api('driveSync') }, '↻ Обнови') : ''),
       email && (D.error || !D.folder) ? h('div', { class: 'pin-line' }, 'Сподели папката (Viewer) с: ', h('b', {}, email),
         h('button', { class: 'sm', onclick: () => navigator.clipboard?.writeText(email).then(() => toastMsg('Адресът е копиран')) }, '📋')) : ''));
   }
 
+  let selFolder = null; // Drive subfolder shown in the list; null = everything
   function renderMedia() {
     const root = $('#media');
     if (!state) return;
-    if (!media.length) { root.replaceChildren(h('div', { class: 'empty' }, 'Няма качени файлове.')); return; }
+    if (!media.length && !state.driveStatus?.folders?.length) { root.replaceChildren(h('div', { class: 'empty' }, 'Няма качени файлове.')); return; }
     const titleOf = (m) => m.name.replace(/\.[^.]+$/, '');
-    root.replaceChildren(h('div', { class: 'list' }, media.map((m) => {
+    // one button per Drive subfolder (a folder also shows what is in the folders inside it)
+    const folders = state.driveStatus?.folders || [];
+    if (selFolder !== null && !folders.includes(selFolder)) selFolder = null;
+    const inFolder = (f) => media.filter((m) => m.folder === f || m.folder?.startsWith(f + ' / '));
+    const tab = (f, text, n) => h('button', { class: 'tab' + (selFolder === f ? ' active' : ''), onclick: () => { selFolder = f; renderMedia(); } }, text + ' ', h('span', { class: 'count' }, n));
+    const shown = selFolder === null ? media : inFolder(selFolder);
+    root.replaceChildren(
+      folders.length ? h('div', { class: 'chips' }, tab(null, 'Всички', media.length), folders.map((f) => tab(f, '📁 ' + f, inFolder(f).length))) : '',
+      !shown.length ? h('div', { class: 'empty' }, 'Папката е празна.') : h('div', { class: 'list' }, shown.map((m) => {
       const inPlaylist = state.playlist.some((i) => i.src === m.name);
       return h('div', { class: 'row' },
         h('span', { class: 'badge ' + m.kind }, TYPE_LABEL[m.kind]),
-        h('div', { class: 'grow' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, fmtSize(m.size) + (m.drive ? ' · ☁ Drive' : ' · временно на сървъра') + (inPlaylist ? ' · в плейлиста' : ''))),
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, fmtSize(m.size) + (m.drive ? ' · ☁ Drive' + (m.folder ? ' / ' + m.folder : '') : ' · временно на сървъра') + (inPlaylist ? ' · в плейлиста' : ''))),
         h('button', { class: 'sm', onclick: () => api('addItem', { item: { type: m.kind, src: m.name, title: titleOf(m) } }) }, '➕ В плейлиста'),
         h('button', {
           class: 'sm', title: 'Пусни като следващо (без да влиза в цикъла)', onclick: async () => {
