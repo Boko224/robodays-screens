@@ -219,7 +219,6 @@ main { grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); }
 .team-add > summary { cursor: pointer; }
 
 /* ---------- screens (named displays) ---------- */
-#screens h2 { margin-bottom: 10px; }
 .scr-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .scr { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 14px; min-width: 150px; text-align: left; }
 .scr b { font-size: 15px; }
@@ -241,3 +240,21 @@ main { grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); }
 .plan-row.break { border-style: dashed; }
 .plan-set label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 600; }
 .plan-row .plan-at { width: 104px; font-weight: 800; }
+.plan-teams { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.plan-teams select { flex: 1 1 110px; min-width: 0; }
+
+/* ---------- cards: minimise button + packed columns ---------- */
+.card { position: relative; }
+.card > h2:first-of-type, .split > div:last-child > h2 { padding-right: 40px; }
+.min-btn { position: absolute; top: 9px; right: 10px; z-index: 1; width: 32px; height: 32px; padding: 0; justify-content: center; font-size: 18px; line-height: 1; color: var(--muted); }
+.min-btn:hover { color: var(--text); }
+.card.min > :not(h2):not(.min-btn):not(.split), .card.min .split > div > :not(h2) { display: none; }
+.card.min h2 { margin: 0; color: var(--muted); }
+.card.min h2.mt { margin-top: 10px; }
+.card.min .split { gap: 10px 24px; }
+main.packed { grid-auto-rows: 4px; row-gap: 0; grid-auto-flow: row dense; }
+main.packed > .card { align-self: start; }
+@media (max-width: 900px) { .card > .split > div:first-child > h2 { padding-right: 40px; } .split > div:last-child > h2 { padding-right: 0; } }
+@media (max-width: 700px) { .min-btn { top: 4px; right: 6px; width: 38px; height: 38px; } }
+#reqCount { display: inline-block; min-width: 22px; padding: 1px 7px; margin-left: 4px; border-radius: 99px; background: #facc15; color: #000; font-size: 13px; text-align: center; }
+.card.min.requests h2 { color: var(--text); }

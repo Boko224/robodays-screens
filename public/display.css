@@ -124,6 +124,7 @@ body.has-ticker .tx-bar { display: none; }
 .sc-row.now .sc-time { background: var(--green); color: #fff; }
 .sc-now { font-weight: 900; font-size: .7em; letter-spacing: .1em; color: #fff; background: var(--red); border-radius: 99px; padding: .3em .8em; }
 .sc-now.soon { background: var(--plum); }
+.sc-group { margin-left: .8em; font-size: .7em; font-weight: 700; color: var(--green); white-space: nowrap; }
 .sc-row.break { background: var(--plum-tint); }
 .sc-row.break .sc-text { font-weight: 600; font-style: italic; }
 

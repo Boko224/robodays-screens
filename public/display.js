@@ -702,7 +702,9 @@
     const manual = p.mode === 'manual';
     let t = toMin(p.start);
     return p.rows.map((row, i) => {
-      const name = row.teamId ? c.rows.find((r) => r.teamId === row.teamId)?.name || '?' : row.name;
+      const names = (row.teams || []).map((id) => c.rows.find((r) => r.teamId === id)?.name || '?');
+      const duel = c.format === 'sumo' || c.format === 'football';
+      const name = !row.teams ? row.name : !names.length ? '…' : duel ? names.concat(names.length < 2 ? '…' : []).join(' срещу ') : names.join(' · ');
       if (manual && !row.at) return { row, name, from: null, to: null }; // no time yet
       const from = manual ? toMin(row.at) : t;
       let to = from + (row.minutes || p.minutes);
@@ -723,7 +725,7 @@
     const isToday = !!c?.plan?.date && c.plan.date === todayStr();
     const now = new Date(); const mins = now.getHours() * 60 + now.getMinutes();
     const cur = isToday ? slots.findIndex((s) => s.from != null && mins < s.to) : -1; // first one that isn't over
-    const next = isToday ? slots.findIndex((s) => s.from > mins && s.row.teamId) : -1;
+    const next = isToday ? slots.findIndex((s) => s.from > mins && s.row.teams) : -1;
     const status = (s) => (!isToday || s.from == null ? '' : mins >= s.to ? 'past' : mins >= s.from ? 'now' : '');
     // long lists: during the day start from the last finished one; what still doesn't fit goes on pages
     const size = innerWidth / innerHeight > 2.5 ? 12 : 10;
@@ -741,8 +743,9 @@
     const part = list.slice(page * size, (page + 1) * size);
     for (const s of part) {
       const st = status(s);
-      const row = el('div', `sc-row ${st}${s.row.teamId ? '' : ' break'}`);
+      const row = el('div', `sc-row ${st}${s.row.teams ? '' : ' break'}`);
       row.append(el('div', 'sc-time', slotText(s)), el('div', 'sc-text', s.name));
+      if (s.row.teams && s.row.name) row.querySelector('.sc-text').append(el('span', 'sc-group', s.row.name));
       if (st === 'now') row.append(el('div', 'sc-now', 'СЕГА'));
       else if (s.i === next) row.append(el('div', 'sc-now soon', 'СЛЕДВА'));
       box.appendChild(row);

@@ -70,6 +70,9 @@ const FORMATS = {
   rally: { players: 4, timer: 180 },
   jury: { players: 1, timer: 0 },
 };
+// Usual length of a timetable slot, in minutes: the longest the regulations allow plus time to set up.
+// (sumo: 3 rounds x 3 min; football/rally: 3 min; timed: 3 attempts up to the limit; jury: not in the regulations)
+const slotMinutes = (c) => ({ sumo: 12, football: 8, rally: 6, jury: 15 })[c.format] || Math.ceil((3 * (c.limit || 300)) / 60);
 function guessFormat(name = '') {
   if (/сумо/i.test(name)) return 'sumo';
   if (/футбол/i.test(name)) return 'football';
@@ -98,7 +101,11 @@ const CATEGORY_SEED = [
 ];
 // time limit / penalty per attempt for the timed categories (regulations)
 const timedRules = (name) => (/лабиринт/i.test(name) ? { limit: 360, penalty: 15 } : /линия/i.test(name) ? { limit: 300, penalty: 0 } : {});
-const makeCategory = (name, mode) => ({ id: uid(), name, group: '', mode, format: guessFormat(name), ...timedRules(name), rows: [] });
+const makeCategory = (name, mode) => {
+  const c = { id: uid(), name, group: '', mode, format: guessFormat(name), ...timedRules(name), rows: [] };
+  c.plan = emptyPlan(c);
+  return c;
+};
 const seedCategories = () => CATEGORY_SEED.map(([name, mode]) => makeCategory(name, mode));
 
 // Programme template based on RoboDays '26 — edit it in the control panel.
@@ -186,6 +193,8 @@ function migrate(saved) {
   for (const c of s.categories) {
     if (!c.format) c.format = guessFormat(c.name);
     if (c.limit == null) Object.assign(c, timedRules(c.name));
+    if (!c.plan) c.plan = emptyPlan(c);
+    for (const r of c.plan.rows) if (!('teams' in r)) { r.teams = r.teamId ? [r.teamId] : null; delete r.teamId; }
   }
   for (const [name, mode] of CATEGORY_SEED) {
     if (!s.categories.some((c) => c.name === name)) s.categories.push(makeCategory(name, mode));
@@ -486,7 +495,31 @@ const sortSlots = (d) => d.items.sort((a, b) => a.time.localeCompare(b.time, 'bg
 // auto: only the start, the minutes per team and the order are stored; the times are worked out from them,
 //       so moving a team or a longer slot shifts everyone after it.
 // manual: every row has its own time (at, '' = not set yet) and the rows are kept in order of time.
-const emptyPlan = () => ({ date: '', mode: 'auto', start: '11:00', minutes: 15, gap: 0, rows: [] }); // rows: { id, teamId | null (a break), name, minutes (0 = the usual), at }
+// rows: { id, teams: [ids] | null (a break), name (a break's text or the group), minutes (0 = the usual), at }
+// per: how many compete at once (0 = as in the regulations: sumo/football 2, rally up to 4, the others 1)
+function emptyPlan(c) { return { date: '', mode: 'auto', start: '11:00', minutes: slotMinutes(c), gap: 0, per: 0, rows: [] }; }
+const planPer = (c) => c.plan?.per || FORMATS[c.format]?.players || 1;
+const planRow = (teams, name = '', minutes = 0) => ({ id: uid(), teams, name, minutes, at: '' });
+// split into n parts whose sizes differ by at most one (5 rally robots → 3 + 2, not 4 + 1)
+function split(list, n) {
+  const out = Array.from({ length: n }, () => []);
+  list.forEach((x, i) => out[i % n].push(x));
+  return out;
+}
+// everyone against everyone; whoever has rested longest plays next
+function roundRobin(groups) { // [{ name, ids }] → rows
+  const left = groups.flatMap((g) => g.ids.flatMap((x, i) => g.ids.slice(i + 1).map((y) => ({ teams: [x, y], name: g.name }))));
+  const last = new Map(), rows = [];
+  while (left.length) {
+    const rest = (m) => m.teams.map((t) => rows.length - (last.get(t) ?? -1000)).sort((x, y) => x - y);
+    let best = 0, score = rest(left[0]);
+    left.forEach((m, i) => { const s = rest(m); if (s[0] > score[0] || (s[0] === score[0] && s[1] > score[1])) { best = i; score = s; } });
+    const [m] = left.splice(best, 1);
+    m.teams.forEach((t) => last.set(t, rows.length));
+    rows.push(planRow(m.teams, m.name));
+  }
+  return rows;
+}
 const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 const sortPlan = (p) => { if (p.mode === 'manual') p.rows.sort((x, y) => (x.at || '99').localeCompare(y.at || '99')); };
 // switching to manual starts from the worked-out times; times typed earlier are kept
@@ -498,11 +531,21 @@ function planToManual(p) {
     t += (r.minutes || p.minutes) + p.gap;
   }
 }
-const planOf = (c) => (c.plan ||= emptyPlan());
+const planOf = (c) => (c.plan ||= emptyPlan(c));
+const planTeams = (c, ids) => [...new Set(ids)].filter((id) => c.rows.some((r) => r.teamId === id)).slice(0, 4);
 const planMin = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(num(v))));
 // a team that left the category leaves its timetable too
 function prunePlan(c) {
-  if (c.plan) c.plan.rows = c.plan.rows.filter((r) => !r.teamId || c.rows.some((x) => x.teamId === r.teamId));
+  if (!c.plan) return;
+  const gone = new Set();
+  for (const r of c.plan.rows) {
+    if (!r.teams) continue;
+    const keep = r.teams.filter((id) => c.rows.some((x) => x.teamId === id));
+    if (keep.length !== r.teams.length) { r.teams = keep; gone.add(r); }
+  }
+  // its matches go too, unless the opponent would be left without any slot
+  const per = planPer(c);
+  c.plan.rows = c.plan.rows.filter((r) => !gone.has(r) || (r.teams.length && (per !== 2 || r.teams.some((id) => !c.plan.rows.some((o) => o !== r && o.teams?.includes(id))))));
 }
 function moveIn(list, id, dir) {
   const i = list.findIndex((x) => x.id === id);
@@ -615,7 +658,7 @@ function handleAction(a, notAuthed, judge = false) {
     case 'catAdd': {
       const c = makeCategory(str(a.name || 'Нова категория', 100), a.mode === 'time' ? 'time' : 'points');
       c.group = str(a.group, 60);
-      if (FORMATS[a.format]) c.format = a.format;
+      if (FORMATS[a.format]) { c.format = a.format; c.plan.minutes = slotMinutes(c); }
       if ('limit' in a) c.limit = num(a.limit);
       if ('penalty' in a) c.penalty = num(a.penalty);
       state.categories.push(c);
@@ -626,7 +669,10 @@ function handleAction(a, notAuthed, judge = false) {
       const c = needCat(a.id);
       if ('name' in a) c.name = str(a.name, 100);
       if ('group' in a) c.group = str(a.group, 60);
-      if ('format' in a && FORMATS[a.format]) c.format = a.format;
+      if ('format' in a && FORMATS[a.format] && a.format !== c.format) {
+        c.format = a.format;
+        if (!planOf(c).rows.length) c.plan.minutes = slotMinutes(c); // nothing planned yet: the new format's usual length
+      }
       if ('limit' in a) c.limit = Math.max(0, num(a.limit));
       if ('penalty' in a) c.penalty = Math.max(0, num(a.penalty));
       if ('mode' in a && a.mode !== c.mode) {
@@ -758,6 +804,7 @@ function handleAction(a, notAuthed, judge = false) {
       if (isTime(a.start)) p.start = a.start;
       if ('minutes' in a) p.minutes = planMin(a.minutes, 1, 240);
       if ('gap' in a) p.gap = planMin(a.gap, 0, 60);
+      if ('per' in a) p.per = planMin(a.per, 0, 4);
       if ((a.mode === 'auto' || a.mode === 'manual') && a.mode !== (p.mode || 'auto')) {
         p.mode = a.mode;
         if (p.mode === 'manual') planToManual(p);
@@ -765,32 +812,51 @@ function handleAction(a, notAuthed, judge = false) {
       }
       break;
     }
-    case 'planFill': { // every team of the category that isn't in the timetable yet
-      const c = needCat(a.catId), p = planOf(c);
-      for (const r of c.rows) if (r.teamId && !p.rows.some((x) => x.teamId === r.teamId)) p.rows.push({ id: uid(), teamId: r.teamId, name: '', minutes: 0 });
+    case 'planMake': {
+      // each: everyone once, as many at a time as the regulations say (adds only who is missing)
+      // all / groups: everyone against everyone, in one group or in groups of about 4 (starts over)
+      const c = needCat(a.catId), p = planOf(c), per = planPer(c);
+      const ids = [...new Set(c.rows.map((r) => r.teamId).filter(Boolean))];
+      if (a.how === 'all' || a.how === 'groups') {
+        const n = a.how === 'all' ? 1 : Math.max(1, Math.round(ids.length / 4));
+        const groups = split(ids, n).map((g, i) => ({ ids: g, name: n > 1 ? 'Група ' + 'АБВГДЕЖЗИКЛМНОПРСТ'[i % 18] : '' }));
+        const count = groups.reduce((s, g) => s + (g.ids.length * (g.ids.length - 1)) / 2, 0);
+        if (!count) throw { status: 400, message: 'Трябват поне два отбора' };
+        if (count > 200) throw { status: 400, message: `Стават ${count} мача — раздели отборите на групи` };
+        p.rows = roundRobin(groups);
+      } else {
+        const missing = ids.filter((id) => !p.rows.some((r) => r.teams?.includes(id)));
+        if (per > 1) for (const r of p.rows) while (r.teams && r.teams.length < per && missing.length) r.teams.push(missing.shift());
+        if (missing.length) for (const g of split(missing, Math.ceil(missing.length / per))) p.rows.push(planRow(g));
+      }
+      if (p.mode === 'manual') { planToManual(p); sortPlan(p); }
       break;
     }
-    case 'planAdd': { // one team, or a break (no teamId)
+    case 'planAdd': { // a slot (teams, may be empty) or a break
       const c = needCat(a.catId), p = planOf(c);
-      if (a.teamId && (!c.rows.some((r) => r.teamId === a.teamId) || p.rows.some((r) => r.teamId === a.teamId))) break;
-      p.rows.push({ id: uid(), teamId: a.teamId ? str(a.teamId, 40) : null, name: a.teamId ? '' : str(a.name || 'Почивка', 100), minutes: a.minutes ? planMin(a.minutes, 1, 240) : 0 });
+      p.rows.push(Array.isArray(a.teams)
+        ? planRow(planTeams(c, a.teams))
+        : planRow(null, str(a.name || 'Почивка', 100), a.minutes ? planMin(a.minutes, 1, 240) : 0));
       break;
     }
     case 'planRow': {
-      const r = planOf(needCat(a.catId)).rows.find((x) => x.id === a.id); if (!r) break;
+      const c = needCat(a.catId), p = planOf(c);
+      const r = p.rows.find((x) => x.id === a.id); if (!r) break;
       if ('minutes' in a) r.minutes = num(a.minutes) > 0 ? planMin(a.minutes, 1, 240) : 0;
-      if ('name' in a && !r.teamId) r.name = str(a.name, 100);
-      if ('at' in a) { r.at = isTime(a.at) ? a.at : ''; sortPlan(planOf(needCat(a.catId))); }
+      if ('name' in a && !r.teams) r.name = str(a.name, 100);
+      if (Array.isArray(a.teams) && r.teams) r.teams = planTeams(c, a.teams);
+      if ('at' in a) { r.at = isTime(a.at) ? a.at : ''; sortPlan(p); }
       break;
     }
     case 'planMove': moveIn(planOf(needCat(a.catId)).rows, a.id, a.dir); break;
     case 'planRemove': { const p = planOf(needCat(a.catId)); p.rows = p.rows.filter((r) => r.id !== a.id); break; }
     case 'planClear': planOf(needCat(a.catId)).rows = []; break;
-    case 'planShuffle': { // draw the order of the teams; breaks and typed times stay where they are
+    case 'planShuffle': { // draw: the teams swap places with each other; slots, times and breaks stay
       const p = planOf(needCat(a.catId));
-      const teams = p.rows.filter((r) => r.teamId);
-      for (let i = teams.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [teams[i], teams[j]] = [teams[j], teams[i]]; }
-      p.rows = p.rows.map((r) => (r.teamId ? { ...teams.shift(), at: r.at || '' } : r));
+      const ids = [...new Set(p.rows.flatMap((r) => r.teams || []))], to = [...ids];
+      for (let i = to.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [to[i], to[j]] = [to[j], to[i]]; }
+      const swap = new Map(ids.map((id, i) => [id, to[i]]));
+      for (const r of p.rows) if (r.teams) r.teams = r.teams.map((id) => swap.get(id));
       break;
     }
 

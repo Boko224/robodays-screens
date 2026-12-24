@@ -16,12 +16,18 @@
   <!-- 3 columns (wide): playlist · announcement/countdown · live match.
        2 columns: announcement as a wide strip on top, then playlist · live match. -->
   <main>
-    <section id="screens" class="card wide"></section>
-    <section id="now" class="card wide"></section>
+    <section id="c-screens" class="card wide">
+      <h2>🖥 Екрани <small>избери кой екран управляваш</small></h2>
+      <div id="screens"></div>
+    </section>
+    <section id="c-now" class="card wide">
+      <h2>📺 Сега и следва</h2>
+      <div id="now"></div>
+    </section>
 
     <!-- judges asking to run a live match (shown only when there are requests) -->
     <section id="c-requests" class="card wide requests" hidden>
-      <h2>📨 Заявки от съдии <small>одобри → мачът излиза на екрана и съдията го води</small></h2>
+      <h2>📨 Заявки от съдии <b id="reqCount"></b> <small>одобри → мачът излиза на екрана и съдията го води</small></h2>
       <div id="requests"></div>
     </section>
 

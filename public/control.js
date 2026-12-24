@@ -121,6 +121,52 @@
   }
 
   // Don't rebuild a section while someone is typing in it; rebuild when they leave the field.
+  // ---------- cards: minimise button + layout ----------
+  // Which cards are minimised is remembered on this device only.
+  const mainEl = $('main');
+  const cards = [...mainEl.children];
+  let minimised = [];
+  try { minimised = JSON.parse(localStorage.getItem('minCards')) || []; } catch {}
+  // With 2–3 columns every card keeps its column and moves up under the one above it, so a minimised
+  // card leaves no hole next to a tall one. (Rows are 4px high; a card spans as many as it needs.)
+  function layoutCards() {
+    mainEl.classList.remove('packed');
+    cards.forEach((c) => { c.style.gridColumn = ''; c.style.gridRowEnd = ''; });
+    const cols = getComputedStyle(mainEl).gridTemplateColumns.split(' ').length;
+    if (cols < 2) return;
+    const list = cards.map((el) => ({ el, cs: getComputedStyle(el) })).filter((x) => x.cs.display !== 'none')
+      .map(({ el, cs }) => ({ el, order: +cs.order, wide: cs.gridColumnEnd === '-1' })).sort((a, b) => a.order - b.order);
+    mainEl.classList.add('packed');
+    let i = 0;
+    for (const x of list) if (!x.wide) x.el.style.gridColumn = String((i++ % cols) + 1);
+    for (const x of list) x.height = x.el.offsetHeight;
+    for (const x of list) x.el.style.gridRowEnd = `span ${Math.ceil((x.height + 16) / 4)}`;
+  }
+  let layoutTimer = 0;
+  const layoutSoon = () => { layoutTimer ||= requestAnimationFrame(() => { layoutTimer = 0; layoutCards(); }); };
+  for (const card of cards) {
+    const btn = h('button', { class: 'min-btn', type: 'button' });
+    const show = () => {
+      const min = minimised.includes(card.id);
+      card.classList.toggle('min', min);
+      btn.textContent = min ? '+' : '–';
+      btn.title = min ? 'Отвори' : 'Минимизирай';
+      btn.setAttribute('aria-label', btn.title);
+      btn.setAttribute('aria-expanded', String(!min));
+    };
+    btn.addEventListener('click', () => {
+      minimised = minimised.includes(card.id) ? minimised.filter((x) => x !== card.id) : [...minimised, card.id];
+      try { localStorage.setItem('minCards', JSON.stringify(minimised)); } catch {}
+      show();
+      layoutCards();
+    });
+    show();
+    card.prepend(btn);
+  }
+  const cardSizes = new ResizeObserver(layoutSoon);
+  cards.forEach((c) => cardSizes.observe(c));
+  addEventListener('resize', layoutSoon);
+
   function section(id, fn) {
     const root = document.getElementById(id);
     const a = document.activeElement;
@@ -192,7 +238,6 @@
             ' ' + o.name)))
         : h('div', { class: 'muted' }, 'Отвори /display на друг компютър и му дай име — ще се появи тук и ще можеш да го управляваш отделно.');
     root.replaceChildren(
-      h('h2', null, '🖥 Екрани ', h('small', null, 'избери кой екран управляваш')),
       chips,
       h('div', { class: 'scr-tools' },
         h('input', { value: sel.name, title: 'Име на екрана', onchange: (e) => api('screenRename', { id: sel.id, name: e.target.value }).catch(() => render()) }),
@@ -507,6 +552,7 @@
     const box = document.getElementById('c-requests');
     const pending = (state.matchRequests || []).filter((r) => r.status === 'pending');
     box.hidden = !pending.length;
+    $('#reqCount').textContent = pending.length || ''; // also seen while the card is minimised
     if (pending.some((r) => !seenRequests.has(r.id))) beep(); // new request → short beep
     seenRequests = new Set(pending.map((r) => r.id));
     document.title = pending.length ? `(${pending.length}) 📨 Управление на екраните` : 'Управление на екраните';
@@ -938,6 +984,15 @@
     onblur: (e) => { if (e.target.value !== value) save(e.target.value); },
     onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
   });
+  // how many compete at once and how long it takes, from the RoboDays '27 regulations
+  const PLAN_RULES = {
+    sumo: [2, 'По регламент: 2 робота на ринга, до 3 рунда по 3 мин.'],
+    football: [2, 'По регламент: 2 робота на терена, мач 3 мин чисто време.'],
+    rally: [4, 'По регламент: до 4 робота на пистата, рунд 3 мин.'],
+    timed: [1, (c) => `По регламент: 1 робот, 3 опита до ${Math.round((c.limit || 300) / 60)} мин.`],
+    jury: [1, 'Проектите се представят един по един пред журито.'],
+  };
+  let planHow = 'all';
   let selPlan = sessionStorage.getItem('selPlan') || '';
   // Timetable of a category → [{ row, name, from, to }] in minutes from midnight (null = no time yet).
   function planTimes(c) {
@@ -946,7 +1001,9 @@
     const manual = p.mode === 'manual';
     let t = toMin(p.start);
     return p.rows.map((row, i) => {
-      const name = row.teamId ? c.rows.find((r) => r.teamId === row.teamId)?.name || '?' : row.name;
+      const names = (row.teams || []).map((id) => c.rows.find((r) => r.teamId === id)?.name || '?');
+      const duel = c.format === 'sumo' || c.format === 'football';
+      const name = !row.teams ? row.name : !names.length ? '…' : duel ? names.concat(names.length < 2 ? '…' : []).join(' срещу ') : names.join(' · ');
       if (manual && !row.at) return { row, name, from: null, to: null }; // no time yet
       const from = manual ? toMin(row.at) : t;
       let to = from + (row.minutes || p.minutes);
@@ -964,17 +1021,26 @@
     if (!catById(selPlan)) selPlan = (state.categories.find((c) => c.plan?.rows.length) || state.categories.find((c) => c.format === 'jury') || state.categories[0])?.id || '';
     const c = catById(selPlan);
     if (!c) { root.replaceChildren(h('div', { class: 'empty' }, 'Няма категории.')); return; }
-    const p = c.plan || { date: '', start: '11:00', minutes: 15, gap: 0, rows: [] };
+    const p = c.plan;
+    const [rulePer, rule] = PLAN_RULES[c.format] || PLAN_RULES.jury;
+    const per = p.per || rulePer;
     const set = (patch) => api('planSet', { catId: c.id, ...patch });
     const slots = planTimes(c);
     const manual = p.mode === 'manual';
-    const free = c.rows.filter((r) => r.teamId && !p.rows.some((x) => x.teamId === r.teamId));
+    const free = c.rows.filter((r) => r.teamId && !p.rows.some((x) => x.teams?.includes(r.teamId)));
+    const teamCount = c.rows.filter((r) => r.teamId).length;
+    const teamOpts = (own) => [['', '— отбор —'], ...c.rows.filter((r) => r.teamId && (r.teamId === own.id || !own.others.includes(r.teamId))).map((r) => [r.teamId, r.name])];
+    const end = Math.max(-1, ...slots.map((s) => s.to ?? -1));
+    const make = (how) => {
+      if (how !== 'each' && slots.length && !confirm('Графикът ще се направи наново. Да продължа ли?')) return;
+      api('planMake', { catId: c.id, how });
+    };
     const isToday = p.date === todayStr();
     const d = new Date(), mins = d.getHours() * 60 + d.getMinutes();
     const title = 'График: ' + catLabel(c);
     const inList = state.playlist.some((i) => i.type === 'plan' && i.categoryId === c.id && i.enabled);
     const addSel = select([['', free.length ? `— отбор (${free.length}) —` : '— всички са в графика —'], ...free.map((r) => [r.teamId, r.name])], '',
-      (e) => e.target.value && api('planAdd', { catId: c.id, teamId: e.target.value }));
+      (e) => e.target.value && api('planAdd', { catId: c.id, teams: [e.target.value] }));
     addSel.classList.add('grow');
     root.replaceChildren(
       h('div', { class: 'inline' },
@@ -989,25 +1055,38 @@
         h('label', {}, 'Дата', h('input', { type: 'date', value: p.date, ...onLeave(p.date, (date) => set({ date })) })),
         h('label', {}, 'Часове', select([['auto', 'автоматично'], ['manual', 'ръчно за всеки']], manual ? 'manual' : 'auto', (e) => set({ mode: e.target.value }))),
         !manual && h('label', {}, 'Начало', h('input', { type: 'time', value: p.start, ...onLeave(p.start, (start) => set({ start })) })),
-        h('label', {}, 'Минути', h('input', { type: 'number', class: 'num', min: 1, max: 240, value: p.minutes, title: 'За всеки отбор', onchange: (e) => set({ minutes: e.target.value }) })),
-        !manual && h('label', {}, 'Пауза', h('input', { type: 'number', class: 'num', min: 0, max: 60, value: p.gap, title: 'Минути между отборите', onchange: (e) => set({ gap: e.target.value }) }))),
+        h('label', {}, 'Наведнъж', select([1, 2, 3, 4].map((n) => [String(n), n === rulePer ? `${n} (регламент)` : String(n)]), String(per), (e) => set({ per: +e.target.value === rulePer ? 0 : +e.target.value }))),
+        h('label', {}, 'Минути', h('input', { type: 'number', class: 'num', min: 1, max: 240, value: p.minutes, title: per > 1 ? 'За всеки мач/рунд' : 'За всеки отбор', onchange: (e) => set({ minutes: e.target.value }) })),
+        !manual && h('label', {}, 'Пауза', h('input', { type: 'number', class: 'num', min: 0, max: 60, value: p.gap, title: 'Минути между представянията', onchange: (e) => set({ gap: e.target.value }) }))),
+      h('div', { class: 'muted', style: 'margin-bottom:8px' }, (typeof rule === 'function' ? rule(c) : rule) + (slots.length && end >= 0 ? ` · ${slots.filter((s) => s.row.teams).length} ${per > 1 ? 'срещи' : 'представяния'}, край в ${hhmm(end)}` : '')),
       p.date ? '' : h('div', { class: 'muted', style: 'margin-bottom:8px' }, 'Сложи дата, за да се отбелязва на екрана кой е „СЕГА“ и кой „СЛЕДВА“.'),
       !slots.length
-        ? h('div', { class: 'empty' }, c.rows.length ? 'Графикът е празен — натисни „Всички отбори“.' : 'В тази категория още няма отбори. Добави ги в „Отбори“.')
-        : h('div', { class: 'list' }, slots.map((s, i) => h('div', { class: 'row plan-row' + (s.row.teamId ? '' : ' break') + (!isToday || s.from == null ? '' : mins >= s.to ? ' past' : mins >= s.from ? ' now' : '') },
+        ? h('div', { class: 'empty' }, c.rows.length ? 'Графикът е празен — направи го с бутоните отдолу.' : 'В тази категория още няма отбори. Добави ги в „Отбори“.')
+        : h('div', { class: 'list' }, slots.map((s, i) => h('div', { class: 'row plan-row' + (s.row.teams ? '' : ' break') + (!isToday || s.from == null ? '' : mins >= s.to ? ' past' : mins >= s.from ? ' now' : '') },
           manual
             ? h('input', { type: 'time', class: 'plan-at', value: s.row.at || '', title: 'Начален час на този ред', ...onLeave(s.row.at || '', (at) => api('planRow', { catId: c.id, id: s.row.id, at })) })
             : h('span', { class: 'plan-time' }, slotText(s)),
-          s.row.teamId ? h('div', { class: 'grow name' }, s.name) : h('input', { class: 'grow', value: s.name, onchange: (e) => api('planRow', { catId: c.id, id: s.row.id, name: e.target.value }) }),
+          s.row.teams && s.row.name && h('span', { class: 'badge' }, s.row.name),
+          s.row.teams && per === 1 && s.row.teams.length === 1 ? h('div', { class: 'grow name' }, s.name)
+          : s.row.teams ? h('div', { class: 'grow plan-teams' }, Array.from({ length: Math.max(per, s.row.teams.length) }, (_, k) =>
+            select(teamOpts({ id: s.row.teams[k], others: s.row.teams }), s.row.teams[k] || '', (e) => {
+              const teams = [...s.row.teams]; teams[k] = e.target.value;
+              api('planRow', { catId: c.id, id: s.row.id, teams: teams.filter(Boolean) });
+            }))) : h('input', { class: 'grow', value: s.name, onchange: (e) => api('planRow', { catId: c.id, id: s.row.id, name: e.target.value }) }),
           h('input', { type: 'number', class: 'num', min: 0, max: 240, value: s.row.minutes || '', placeholder: p.minutes, title: 'Минути само за този ред (празно = обичайните).' + (manual ? '' : ' Следващите се преместват сами.'), onchange: (e) => api('planRow', { catId: c.id, id: s.row.id, minutes: e.target.value }) }),
           !manual && h('button', { class: 'icon sm', disabled: i === 0, onclick: () => api('planMove', { catId: c.id, id: s.row.id, dir: -1 }) }, '↑'),
           !manual && h('button', { class: 'icon sm', disabled: i === slots.length - 1, onclick: () => api('planMove', { catId: c.id, id: s.row.id, dir: 1 }) }, '↓'),
           h('button', { class: 'icon sm', title: 'Махни от графика', onclick: () => api('planRemove', { catId: c.id, id: s.row.id }) }, '✕')))),
-      h('div', { class: 'row', style: 'margin-top:8px' }, addSel,
-        h('button', { class: free.length ? 'primary' : '', disabled: !free.length, onclick: () => api('planFill', { catId: c.id }) }, '➕ Всички отбори'),
+      per !== 2 ? '' : h('div', { class: 'row', style: 'margin-top:8px' },
+        select([['all', `Всеки срещу всеки (${(teamCount * (teamCount - 1)) / 2} мача)`], ['groups', 'По групи от около 4 отбора'], ['each', 'Всеки по един мач (двойки)']], planHow, (e) => { planHow = e.target.value; render(); }),
+        h('button', { class: 'primary', disabled: planHow === 'each' ? !free.length : teamCount < 2, onclick: () => make(planHow) }, '⚙ Направи графика')),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        per === 1 && addSel,
+        per !== 2 && h('button', { class: free.length ? 'primary' : '', disabled: !free.length, onclick: () => make('each') }, per > 1 ? '⚙ Раздели отборите по рундове' : '➕ Всички отбори'),
+        per > 1 && h('button', { disabled: !teamCount, onclick: () => api('planAdd', { catId: c.id, teams: [] }) }, per === 2 ? '➕ Мач' : '➕ Рунд'),
         h('button', { onclick: () => api('planAdd', { catId: c.id, name: 'Почивка', minutes: 15 }) }, '☕ Почивка')),
       slots.length ? h('div', { class: 'btns' },
-        h('button', { class: 'sm', title: 'Случаен ред на отборите (почивките остават на място)', onclick: () => confirm('Да разбъркам реда на отборите?') && api('planShuffle', { catId: c.id }) }, '🎲 Разбъркай'),
+        h('button', { class: 'sm', title: 'Жребий: отборите си разменят местата, часовете и почивките остават', onclick: () => confirm('Да разбъркам отборите?') && api('planShuffle', { catId: c.id }) }, '🎲 Разбъркай'),
         h('button', { class: 'sm', onclick: () => confirm(`Изчисти графика на „${catLabel(c)}“?`) && api('planClear', { catId: c.id }) }, '🗑 Изчисти')) : '');
   }
   setInterval(() => state && section('plan', renderPlan), 30000); // keep the "now" row current
