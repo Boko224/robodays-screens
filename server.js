@@ -37,7 +37,8 @@ const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule',
 // Иновативни решения: each criterion 0–10; projects new to RoboDays get +15 (regulations).
 const JURY_CRITERIA = 6, JURY_NEW_BONUS = 15;
 // What a judge (judge PIN) may do: only results in the leaderboards.
-const JUDGE_ACTIONS = new Set(['rowAdd', 'rowUpdate', 'rowDelta', 'jurySheet', 'matchRequest', 'matchCancelRequest', 'matchRelease', 'teamJoin', 'teamAdd']);
+// A judge changes the leaderboard only by recording an approved live match, or by sending a jury sheet.
+const JUDGE_ACTIONS = new Set(['jurySheet', 'matchRequest', 'matchCancelRequest', 'matchRelease']);
 // Running the live match: a judge may do these only after the control panel approved his request
 // (state.matchControl.judge === his name).
 const MATCH_ACTIONS = new Set(['matchName', 'matchScore', 'matchCard', 'matchWinner', 'matchRound', 'matchPhase',
@@ -965,7 +966,7 @@ function handleAction(a, notAuthed, judge = false) {
     case 'matchRecord': {
       // write the result into the category's leaderboard
       const m = state.match, c = needCat(m.categoryId);
-      const row = (name) => joinCategory(c, ensureTeam(name)); // the team's row in this category (registered if new)
+      const row = (name) => { const r = joinCategory(c, ensureTeam(name)); if (by) r.by = by; return r; }; // the team's row in this category (registered if new)
       const named = m.players.filter((p) => p.name.trim());
       if (!named.length) throw { status: 400, message: 'Няма участници' };
       let note = '';

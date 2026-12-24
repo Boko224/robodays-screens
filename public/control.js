@@ -872,14 +872,14 @@
       h('div', { class: 'access' },
         linkLine('/judge'),
         pinLine('PIN за съдии', pins?.judgePin),
-        h('div', { class: 'muted' }, 'Със съдийския PIN може само да се въвеждат резултати — не и да се управляват екраните.')),
-      h('h2', { class: 'mt' }, 'Последни въвеждания'),
+        h('div', { class: 'muted' }, 'Съдията води мач на живо, след като одобриш заявката му. Класирането се променя само от записан мач или изпратена оценка на жури; записките му остават на неговия телефон.')),
+      h('h2', { class: 'mt' }, 'Последни резултати от съдии'),
       recent.length
         ? h('div', { class: 'list' }, recent.map(({ c, r }) => h('div', { class: 'row' },
           h('span', { class: 'badge' }, c.name.slice(0, 14)),
           h('div', { class: 'grow' }, h('div', {}, r.name), h('div', { class: 'sub' }, `⚖️ ${r.by.name} · ${new Date(r.by.at).toLocaleTimeString('bg', { hour: '2-digit', minute: '2-digit' })}`)),
           h('b', {}, fmt(c, r)))))
-        : h('div', { class: 'empty' }, 'Още никой съдия не е въвел резултат.'));
+        : h('div', { class: 'empty' }, 'Още няма резултат от съдия.'));
   }
 
   // ---------- queue ----------

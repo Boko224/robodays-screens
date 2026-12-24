@@ -47,7 +47,7 @@
     .flash { animation: flash .8s ease; }
     @keyframes flash { from { background: rgba(0, 166, 120, .35); } }
     /* tabs */
-    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+    .tabs { display: grid; grid-template-columns: 3fr 2fr; gap: 6px; margin-bottom: 12px; }
     .tab { padding: 12px 6px; font-size: 15px; }
     .tab.active { background: #008662; border-color: #008662; color: #fff; }
     /* live match */
@@ -96,23 +96,19 @@
       <div id="err" class="err"></div>
     </section>
 
-    <!-- results of the chosen category -->
+    <!-- live match (main) + the judge's own notes -->
     <section id="work" hidden>
       <div class="tabs">
-        <button id="tabResults" class="tab">📝 Резултати</button>
         <button id="tabMatch" class="tab">🥊 Мач на живо</button>
+        <button id="tabResults" class="tab">📝 Моите записки</button>
       </div>
-      <div id="resultsView">
+      <div id="resultsView" hidden>
+        <div id="notesInfo" class="muted" style="margin:0 2px 10px"></div>
         <input id="search" placeholder="🔍 Търси участник" style="margin-bottom:10px">
         <div id="list"></div>
-        <div class="card">
-          <div class="row">
-            <input id="newName" class="grow" placeholder="Нов участник / проект">
-            <button id="add" class="primary">➕</button>
-          </div>
-        </div>
+        <button id="clearNotes" class="sm">🗑 Изчисти записките за категорията</button>
       </div>
-      <div id="matchView" hidden></div>
+      <div id="matchView"></div>
     </section>
   </main>
   <div id="toast" class="toast"></div>

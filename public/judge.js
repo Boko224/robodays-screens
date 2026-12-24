@@ -1,5 +1,5 @@
-// Judges page: each judge enters results for one category from their phone.
-// With the judges PIN a judge can only change results — not the screens.
+// Judges page. Main thing: run a live match (request → the control panel approves → the judge runs it).
+// "Моите записки" is the judge's own notebook: it stays on this phone and never touches the leaderboard.
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -15,6 +15,15 @@
   let catId = localStorage.getItem('judgeCat') || '';
   let entered = false;
   const drafts = {}; // jury marks being typed, per project
+  // the judge's own notes: { [row id]: { points | times[], text, marks[], isNew } }, kept on this phone only
+  const notesKey = () => 'judgeNotes:' + name;
+  function readNotes() { try { return JSON.parse(localStorage.getItem(notesKey())) || {}; } catch { return {}; } }
+  const noteOf = (id) => readNotes()[id] || {};
+  function writeNote(id, patch) {
+    const all = readNotes();
+    all[id] = { ...all[id], ...patch };
+    try { localStorage.setItem(notesKey(), JSON.stringify(all)); } catch { alert('Телефонът не позволява запис — записките няма да се запазят.'); }
+  }
 
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
@@ -61,7 +70,7 @@
   }
   $('go').addEventListener('click', async () => {
     name = $('jName').value.trim();
-    if (!name) { $('err').textContent = 'Напиши името си — така в класирането се вижда кой е въвел резултата.'; return; }
+    if (!name) { $('err').textContent = 'Напиши името си — така управлението вижда кой иска мач на живо.'; return; }
     if (!$('pinRow').hidden) pin = $('jPin').value.trim();
     const a = await fetch('/api/auth', { headers: { 'X-Judge-Pin': pin, 'X-Pin': pin } }).then((r) => r.json());
     if (!a.judgeOk) { $('err').textContent = 'Грешен PIN за съдии.'; return; }
@@ -69,7 +78,7 @@
     localStorage.setItem('judgeName', name); localStorage.setItem('judgePin', pin); localStorage.setItem('judgeCat', catId);
     enter();
   });
-  function enter() { entered = true; $('err').textContent = ''; render(); }
+  function enter() { entered = true; tab = 'match'; $('err').textContent = ''; render(); }
   function leave(msg) {
     entered = false;
     $('setup').hidden = false; $('work').hidden = true; $('switch').hidden = true;
@@ -97,7 +106,7 @@
     $('setup').hidden = true; $('work').hidden = false; $('switch').hidden = false;
     $('hdCat').textContent = c.name + (c.group ? ` (${c.group})` : '');
     $('hdName').textContent = '⚖️ ' + name;
-    // two tabs: results (points/times/jury) and the live match
+    // two tabs: the live match (main) and the judge's own notes
     $('tabResults').classList.toggle('active', tab === 'results');
     $('tabMatch').classList.toggle('active', tab === 'match');
     $('tabMatch').textContent = state.matchControl?.judge === name ? '🔴 Мач на живо' : '🥊 Мач на живо';
@@ -107,79 +116,86 @@
     const q = $('search').value.trim().toLowerCase();
     const rows = c.rows.filter((r) => !q || r.name.toLowerCase().includes(q));
     const jury = c.format === 'jury';
-    $('newName').placeholder = jury ? 'Име на новия проект' : 'Име на новия отбор';
-    fillAddPicker();
+    $('notesInfo').textContent = jury
+      ? 'Оценките се пазят само на този телефон, докато не натиснеш „Изпрати оценката“.'
+      : 'Само за теб: пази се на този телефон и не променя класирането.';
     const list = $('list');
-    if (!rows.length) { list.replaceChildren(h('div', { class: 'card muted' }, q ? 'Няма такъв участник.' : 'Още няма участници — добави отдолу.')); return; }
-    // rank by current result
-    const val = (r) => (c.mode === 'time' ? (r.score > 0 ? r.score : Infinity) : Number(r.score) || 0);
-    const order = [...c.rows].sort((a, b) => (c.mode === 'time' ? val(a) - val(b) : val(b) - val(a)));
-    const rank = (r) => (c.mode === 'time' && !(r.score > 0) ? '–' : order.indexOf(r) + 1);
-    list.replaceChildren(...rows.map((r) => (jury ? juryCard(c, r, rank(r)) : c.mode === 'time' ? timeCard(c, r, rank(r)) : pointsCard(c, r, rank(r)))));
+    $('clearNotes').hidden = !c.rows.some((r) => readNotes()[r.id]);
+    if (!rows.length) { list.replaceChildren(h('div', { class: 'card muted' }, q ? 'Няма такъв участник.' : 'В категорията още няма участници.')); return; }
+    list.replaceChildren(...rows.map((r) => (jury ? juryCard(c, r) : c.mode === 'time' ? timeCard(r) : pointsCard(c, r))));
   }
-  const byLine = (r) => (r.by ? h('div', { class: 'by' }, `последно: ${r.by.name} · ${ago(r.by.at)}`) : '');
-  const head = (r, rk, scoreText) => h('div', { class: 'row' }, h('span', { class: 'rank' }, rk), h('div', { class: 'grow p-name' }, r.name), h('div', { class: 'p-score' }, scoreText));
+  const num1 = (n) => String(n).replace('.', ',');
+  const head = (r, scoreText) => h('div', { class: 'row' }, h('div', { class: 'grow p-name' }, r.name), h('div', { class: 'p-score' }, scoreText));
+  const remark = (r) => h('input', { value: noteOf(r.id).text || '', placeholder: 'бележка', maxlength: 300, style: 'margin-top:8px', oninput: (e) => writeNote(r.id, { text: e.target.value }) });
 
   // points: big +/− buttons, or type the exact number
-  function pointsCard(c, r, rk) {
-    const delta = (d) => api('rowDelta', { catId: c.id, id: r.id, delta: d }).then(() => toast(`${r.name}: ${d > 0 ? '+' : ''}${d}`));
+  function pointsCard(c, r) {
+    const now = Number(noteOf(r.id).points) || 0;
+    const save = (points) => { writeNote(r.id, { points: Math.round(points * 100) / 100 }); render(); };
     const half = c.format === 'rally';
     const steps = half ? [-1, -0.5, 1, 2, 3] : [-1, 1, 2, 3, 5];
     return h('div', { class: 'card' },
-      head(r, rk, String(r.score ?? 0).replace('.', ',')),
-      h('div', { class: 'btns' }, steps.map((d) => h('button', { class: d < 0 ? 'neg' : '', onclick: () => delta(d) }, (d > 0 ? '+' : '') + String(d).replace('.', ',')))),
+      head(r, num1(now)),
+      h('div', { class: 'btns' }, steps.map((d) => h('button', { class: d < 0 ? 'neg' : '', onclick: () => save(now + d) }, (d > 0 ? '+' : '') + num1(d)))),
       h('div', { class: 'row', style: 'margin-top:8px' },
         h('input', { type: 'number', step: half ? '0.5' : '1', inputmode: 'decimal', placeholder: 'точен брой точки', class: 'grow' }),
-        h('button', { class: 'sm', onclick: (e) => { const v = e.target.previousSibling.value; if (v === '') return; api('rowUpdate', { catId: c.id, id: r.id, score: v }).then(() => toast('Записано')); } }, 'Запиши')),
-      byLine(r));
+        h('button', { class: 'sm', onclick: (e) => { const v = e.target.previousSibling.value; if (v !== '') save(Number(v)); } }, 'Запиши')),
+      remark(r));
   }
 
-  // time: enter the attempt's seconds; keeps the best unless the judge confirms
-  function timeCard(c, r, rk) {
+  // time: every attempt is kept, the best one is shown
+  function timeCard(r) {
+    const times = noteOf(r.id).times || [];
     const inp = h('input', { type: 'number', step: '0.01', min: 0, inputmode: 'decimal', placeholder: 'време в секунди, напр. 12.85', class: 'grow' });
     const save = () => {
       const v = Number(String(inp.value).replace(',', '.'));
       if (!(v > 0)) return inp.focus();
-      if (r.score > 0 && v >= r.score && !confirm(`${fmtTime(v)} е по-слабо от най-доброто (${fmtTime(r.score)}). Да го запиша ли все пак?`)) return;
-      api('rowUpdate', { catId: c.id, id: r.id, score: v }).then(() => toast(`${r.name}: ${fmtTime(v)}`));
+      writeNote(r.id, { times: [...times, v] }); render();
     };
     inp.addEventListener('keydown', (e) => e.key === 'Enter' && save());
     return h('div', { class: 'card' },
-      head(r, rk, fmtTime(r.score)),
+      head(r, fmtTime(times.length ? Math.min(...times) : null)),
+      times.map((t, k) => h('div', { class: 'att' }, h('span', {}, `Опит ${k + 1}`), h('b', {}, fmtTime(t)),
+        h('button', { class: 'sm', title: 'Изтрий опита', onclick: () => { writeNote(r.id, { times: times.filter((_, i) => i !== k) }); render(); } }, '✕'))),
       h('div', { class: 'row', style: 'margin-top:10px' }, inp, h('button', { class: 'primary', onclick: save }, 'Запиши')),
-      h('div', { class: 'muted', style: 'margin-top:6px' }, 'Записва се най-доброто време. Празно / „—“ = още няма финиширал опит.'),
-      byLine(r));
+      remark(r));
   }
 
-  // jury: 6 criteria × 0..10 (+15 for new projects); the project's result is the average of all judges
-  function juryCard(c, r, rk) {
+  // jury: 6 criteria × 0..10 (+15 for new projects). Kept on the phone until the judge sends the sheet;
+  // the project's result is the average of the sheets sent by all judges.
+  function juryCard(c, r) {
     const mine = r.sheets?.[name];
-    const d = drafts[r.id] || (drafts[r.id] = { marks: mine ? [...mine.marks] : Array(CRITERIA.length).fill(''), isNew: mine ? mine.isNew : false });
+    const saved = noteOf(r.id).marks ? noteOf(r.id) : mine;
+    const d = drafts[r.id] || (drafts[r.id] = { marks: saved ? [...saved.marks] : Array(CRITERIA.length).fill(''), isNew: !!saved?.isNew });
+    const keep = () => writeNote(r.id, { marks: d.marks, isNew: d.isNew });
+    const sent = mine && mine.isNew === d.isNew && mine.marks.every((m, i) => d.marks[i] !== '' && Number(d.marks[i]) === m);
     const total = () => d.marks.reduce((x, y) => x + (Number(y) || 0), 0) + (d.isNew ? NEW_BONUS : 0);
     const totalEl = h('b', {}, total());
     const judges = Object.keys(r.sheets || {});
     return h('details', { class: 'card', open: !!d.open, ontoggle: (e) => { d.open = e.target.open; } },
-      h('summary', {}, head(r, rk, String(r.score ?? 0).replace('.', ',')),
-        h('div', { class: 'by' }, judges.length ? `оценки: ${judges.join(', ')}` + (mine ? ' · ✓ ти си оценил' : '') : 'още няма оценки — натисни, за да оцениш')),
+      h('summary', {}, head(r, d.marks.some((m) => m !== '') || d.isNew ? total() : '—'),
+        h('div', { class: 'by' }, sent ? '✓ изпратена' : mine ? '✎ променена, не е изпратена' : d.marks.some((m) => m !== '') ? '✎ не е изпратена' : 'натисни, за да оцениш',
+          judges.length ? ` · изпратили: ${judges.join(', ')}` : '')),
       CRITERIA.map((label, i) => {
         const inp = h('input', { type: 'number', min: 0, max: 10, step: 1, inputmode: 'numeric', value: d.marks[i], placeholder: '0–10' });
-        inp.addEventListener('input', () => { d.marks[i] = inp.value === '' ? '' : Math.max(0, Math.min(10, Number(inp.value))); totalEl.textContent = total(); });
+        inp.addEventListener('input', () => { d.marks[i] = inp.value === '' ? '' : Math.max(0, Math.min(10, Number(inp.value))); totalEl.textContent = total(); keep(); });
         return h('div', { class: 'crit' }, h('span', {}, label), inp);
       }),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.isNew, onchange: (e) => { d.isNew = e.target.checked; totalEl.textContent = total(); } }), `Нов проект — не е участвал досега (+${NEW_BONUS})`),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.isNew, onchange: (e) => { d.isNew = e.target.checked; totalEl.textContent = total(); keep(); } }), `Нов проект — не е участвал досега (+${NEW_BONUS})`),
       h('div', { class: 'total' }, 'Твоята оценка: ', totalEl, ` / ${CRITERIA.length * 10 + NEW_BONUS}`),
       h('button', {
         class: 'primary big', onclick: async () => {
           if (d.marks.some((m) => m === '')) return alert('Попълни всички критерии (0–10).');
+          if (!confirm(`Да изпратя ли оценката ${total()} т. за „${r.name}“ в класирането?`)) return;
           await api('jurySheet', { catId: c.id, id: r.id, marks: d.marks, isNew: d.isNew });
-          toast(`Оценката за ${r.name} е записана`);
+          toast(`Оценката за ${r.name} е изпратена`);
         },
-      }, mine ? 'Обнови оценката' : 'Запиши оценката'));
+      }, mine ? '📤 Изпрати променената оценка' : '📤 Изпрати оценката'));
   }
 
   // ---------- live match: request → control panel approves → this judge runs it ----------
-  let tab = localStorage.getItem('judgeTab') || 'results';
-  const setTab = (t) => { tab = t; localStorage.setItem('judgeTab', t); render(); };
+  let tab = 'match'; // always opens on the live match
+  const setTab = (t) => { tab = t; render(); };
   $('tabResults').addEventListener('click', () => setTab('results'));
   $('tabMatch').addEventListener('click', () => setTab('match'));
 
@@ -340,33 +356,11 @@
       onpick(v.trim());
     });
   }
-  // "add participant": registered teams not yet in this category, or a new one
-  function fillAddPicker() {
-    const c = cat(); if (!c) return;
-    const inCat = new Set(c.rows.map((r) => r.teamId).filter(Boolean));
-    const free = (state.teams || []).filter((t) => !inCat.has(t.id)).sort((x, y) => x.name.localeCompare(y.name, 'bg'));
-    let pick = $('addPick');
-    if (!pick) { pick = h('select', { id: 'addPick', class: 'grow' }); $('newName').before(pick); pick.addEventListener('change', syncNew); }
-    const keep = pick.value;
-    pick.replaceChildren(h('option', { value: '' }, free.length ? `— избери отбор (${free.length}) —` : '— няма свободни отбори —'),
-      ...free.map((t) => h('option', { value: t.id }, t.name)), h('option', { value: '__new' }, c.format === 'jury' ? '➕ Нов проект…' : '➕ Нов отбор…'));
-    pick.value = [...pick.options].some((o) => o.value === keep) ? keep : free.length ? '' : '__new';
-    syncNew();
-  }
-  function syncNew() { $('newName').style.display = $('addPick')?.value === '__new' ? '' : 'none'; }
-
-  $('add').addEventListener('click', async () => {
-    const c = cat(); if (!c) return;
-    const pick = $('addPick');
-    const team = (state.teams || []).find((t) => t.id === pick?.value);
-    const n = team ? team.name : $('newName').value.trim();
-    if (!n) return (pick?.value === '__new' ? $('newName') : pick).focus();
-    if (team) await api('teamJoin', { teamId: team.id, catId: c.id });
-    else {
-      if (c.rows.some((r) => r.name.toLowerCase() === n.toLowerCase())) return alert('Вече има такъв участник.');
-      await api('rowAdd', { catId: c.id, name: n });
-    }
-    $('newName').value = ''; toast('Добавен: ' + n);
+  $('clearNotes').addEventListener('click', () => {
+    const c = cat(); if (!c || !confirm(`Да изтрия ли записките ти за „${c.name}“ от този телефон?`)) return;
+    const all = readNotes();
+    c.rows.forEach((r) => { delete all[r.id]; delete drafts[r.id]; });
+    localStorage.setItem(notesKey(), JSON.stringify(all));
+    render();
   });
-  $('newName').addEventListener('keydown', (e) => e.key === 'Enter' && $('add').click());
 })();
