@@ -152,6 +152,7 @@ a.link { color: var(--green); font-weight: 700; word-break: break-all; }
   #c-raffle { order: 6; }
   #c-cameras { order: 7; }
   #c-judges { order: 8; }
+  #c-plan { order: 5; }
   #c-schedule { order: 9; }
   #c-ticker { order: 10; }
 }
@@ -231,3 +232,12 @@ main { grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); }
 .scr-sync { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .scr-sync .chk { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--line-2); border-radius: 99px; cursor: pointer; font-weight: 600; }
 .scr-pick select { font-weight: 700; }
+
+/* ---------- timetable of a category ---------- */
+.badge.plan { color: #fdba74; }
+.plan-row .plan-time { width: 104px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-row.now { border-color: var(--green); background: var(--green-tint); }
+.plan-row.past { opacity: .5; }
+.plan-row.break { border-style: dashed; }
+.plan-set label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 600; }
+.plan-row .plan-at { width: 104px; font-weight: 800; }

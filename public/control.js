@@ -8,7 +8,7 @@
   let selDay = sessionStorage.getItem('selDay') || '';
   let selScreen = localStorage.getItem('selScreen') || ''; // which display (screen) the playback controls act on
 
-  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач', raffle: 'томбола', sponsors: 'спонсори', qr: 'QR код' };
+  const TYPE_LABEL = { banner: 'банер', video: 'видео', image: 'снимка', text: 'текст', leaderboard: 'класиране', schedule: 'програма', camera: 'камера', match: 'мач', raffle: 'томбола', sponsors: 'спонсори', qr: 'QR код', plan: 'график' };
   const GROUPS = ['Младша група', 'Старша група'];
 
   // ---------- tiny DOM helper ----------
@@ -38,6 +38,7 @@
   function label(it) {
     if (it.title) return it.title;
     if (it.type === 'leaderboard') return 'Класиране: ' + (it.categoryId === 'all' ? 'всички' : catById(it.categoryId)?.name || '?');
+    if (it.type === 'plan') return 'График: ' + (catById(it.categoryId) ? catLabel(catById(it.categoryId)) : '?');
     if (it.type === 'schedule') return 'Програма: ' + (it.dayId === 'auto' ? 'днешният ден' : dayById(it.dayId)?.title || '?');
     return it.src || TYPE_LABEL[it.type];
   }
@@ -149,6 +150,7 @@
     section('raffle', renderRaffle);
     section('categories', renderCategories);
     section('teams', renderTeams);
+    section('plan', renderPlan);
     section('schedule', renderSchedule);
     section('ticker', renderTicker);
     section('settings', renderSettings);
@@ -272,6 +274,7 @@
 
   // ---------- playlist ----------
   const catOptions = () => [['all', 'Всички категории (една след друга)'], ...state.categories.map((c) => [c.id, catLabel(c)])];
+  const planOptions = () => state.categories.map((c) => [c.id, catLabel(c)]);
   const dayOptions = () => [['auto', 'Днешният ден (по дата)'], ...state.schedule.map((d) => [d.id, d.title])];
 
   function renderPlaylist(root) {
@@ -284,6 +287,7 @@
       if (it.type === 'banner') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'надпис под логото', onchange: (e) => upd(it, { body: e.target.value }) });
       if (it.type === 'qr') extra = h('input', { class: 'grow', value: it.body || '', placeholder: 'линк в QR кода', onchange: (e) => upd(it, { body: e.target.value }) });
       if (it.type === 'leaderboard') extra = select(catOptions(), it.categoryId || 'all', (e) => upd(it, { categoryId: e.target.value }));
+      if (it.type === 'plan') extra = select(planOptions(), it.categoryId || '', (e) => upd(it, { categoryId: e.target.value }));
       if (it.type === 'schedule') extra = select(dayOptions(), it.dayId || 'auto', (e) => upd(it, { dayId: e.target.value }));
       if (it.type === 'camera') extra = select(camOptions(it.camera || ''), it.camera || '', (e) => upd(it, { camera: e.target.value }));
       if (extra) extra.classList.add('pl-extra');
@@ -326,9 +330,10 @@
     const fill = () => {
       root.dataset.type = type.value;
       const k = type.value;
+      cat.replaceChildren(...(k === 'plan' ? planOptions() : catOptions()).map(([v, l]) => h('option', { value: v }, l)));
       const files = media.filter((m) => m.kind === k);
       src.replaceChildren(...(files.length ? files.map((m) => h('option', { value: m.name }, m.name)) : [h('option', { value: '' }, '— първо качи файл —')]));
-      const show = { src: k === 'video' || k === 'image', cat: k === 'leaderboard', day: k === 'schedule', cam: k === 'camera', body: k === 'text' || k === 'banner' || k === 'qr' };
+      const show = { src: k === 'video' || k === 'image', cat: k === 'leaderboard' || k === 'plan', day: k === 'schedule', cam: k === 'camera', body: k === 'text' || k === 'banner' || k === 'qr' };
       duration.placeholder = k === 'camera' ? 'секунди (празно = до „Следващо“)' : 'секунди (видео: празно = цялото)';
       for (const [name, els] of Object.entries(pairs)) els.forEach((e) => { e.style.display = show[name] ? '' : 'none'; });
       body.placeholder = k === 'banner' ? 'Надпис под логото (по желание)' : k === 'qr' ? 'Линк, напр. https://robodays.roboclub.bg' : 'Текст под заглавието';
@@ -340,7 +345,7 @@
         const item = { type: type.value, title: title.value, body: body.value };
         if (duration.value !== '') item.duration = duration.value;
         if (item.type === 'video' || item.type === 'image') { if (!src.value) return alert('Първо качи файл.'); item.src = src.value; }
-        if (item.type === 'leaderboard') item.categoryId = cat.value;
+        if (item.type === 'leaderboard' || item.type === 'plan') item.categoryId = cat.value;
         if (item.type === 'schedule') item.dayId = day.value;
         if (item.type === 'camera') item.camera = camSel.value;
         await api('addItem', { item });
@@ -926,6 +931,86 @@
         h('button', { class: 'sm', onclick: () => confirm(`Нулирай резултатите в „${catLabel(c)}“?`) && api('catReset', { id: c.id }) }, 'Нулирай'),
         h('button', { class: 'sm', onclick: () => confirm(`Изтрий цялата категория „${catLabel(c)}“ с всички участници?`) && api('catRemove', { id: c.id }) }, '🗑 Изтрий категорията')));
   }
+
+  // ---------- timetable of a category (who presents when) ----------
+  // date/time fields fire "change" on every digit: save once, when leaving the field (or Enter)
+  const onLeave = (value, save) => ({
+    onblur: (e) => { if (e.target.value !== value) save(e.target.value); },
+    onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
+  });
+  let selPlan = sessionStorage.getItem('selPlan') || '';
+  // Timetable of a category → [{ row, name, from, to }] in minutes from midnight (null = no time yet).
+  function planTimes(c) {
+    const p = c?.plan; if (!p) return [];
+    const toMin = (v) => { const [hh, mm] = v.split(':').map(Number); return hh * 60 + mm; };
+    const manual = p.mode === 'manual';
+    let t = toMin(p.start);
+    return p.rows.map((row, i) => {
+      const name = row.teamId ? c.rows.find((r) => r.teamId === row.teamId)?.name || '?' : row.name;
+      if (manual && !row.at) return { row, name, from: null, to: null }; // no time yet
+      const from = manual ? toMin(row.at) : t;
+      let to = from + (row.minutes || p.minutes);
+      if (manual) { // a later start cuts the previous one short
+        const next = p.rows.slice(i + 1).find((r) => r.at && r.at > row.at);
+        if (next) to = Math.min(to, toMin(next.at));
+      }
+      t = to + p.gap;
+      return { row, name, from, to };
+    });
+  }
+  const slotText = (s) => (s.from == null ? '—' : `${hhmm(s.from)}–${hhmm(s.to)}`);
+  const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  function renderPlan(root) {
+    if (!catById(selPlan)) selPlan = (state.categories.find((c) => c.plan?.rows.length) || state.categories.find((c) => c.format === 'jury') || state.categories[0])?.id || '';
+    const c = catById(selPlan);
+    if (!c) { root.replaceChildren(h('div', { class: 'empty' }, 'Няма категории.')); return; }
+    const p = c.plan || { date: '', start: '11:00', minutes: 15, gap: 0, rows: [] };
+    const set = (patch) => api('planSet', { catId: c.id, ...patch });
+    const slots = planTimes(c);
+    const manual = p.mode === 'manual';
+    const free = c.rows.filter((r) => r.teamId && !p.rows.some((x) => x.teamId === r.teamId));
+    const isToday = p.date === todayStr();
+    const d = new Date(), mins = d.getHours() * 60 + d.getMinutes();
+    const title = 'График: ' + catLabel(c);
+    const inList = state.playlist.some((i) => i.type === 'plan' && i.categoryId === c.id && i.enabled);
+    const addSel = select([['', free.length ? `— отбор (${free.length}) —` : '— всички са в графика —'], ...free.map((r) => [r.teamId, r.name])], '',
+      (e) => e.target.value && api('planAdd', { catId: c.id, teamId: e.target.value }));
+    addSel.classList.add('grow');
+    root.replaceChildren(
+      h('div', { class: 'inline' },
+        select(planOptions(), c.id, (e) => { selPlan = e.target.value; sessionStorage.setItem('selPlan', selPlan); render(); }),
+        h('button', { class: 'primary', disabled: !slots.length, onclick: () => showNow('plan', 'categoryId', c.id, title) }, '🕒 Покажи сега'),
+        h('button', { disabled: !slots.length || inList, onclick: async () => {
+          const it = state.playlist.find((i) => i.type === 'plan' && i.categoryId === c.id);
+          if (it) await api('updateItem', { id: it.id, patch: { enabled: true } });
+          else await api('addItem', { item: { type: 'plan', categoryId: c.id, title, duration: 20 } });
+        } }, inList ? '✓ В плейлиста' : '➕ В плейлиста')),
+      h('div', { class: 'inline plan-set' },
+        h('label', {}, 'Дата', h('input', { type: 'date', value: p.date, ...onLeave(p.date, (date) => set({ date })) })),
+        h('label', {}, 'Часове', select([['auto', 'автоматично'], ['manual', 'ръчно за всеки']], manual ? 'manual' : 'auto', (e) => set({ mode: e.target.value }))),
+        !manual && h('label', {}, 'Начало', h('input', { type: 'time', value: p.start, ...onLeave(p.start, (start) => set({ start })) })),
+        h('label', {}, 'Минути', h('input', { type: 'number', class: 'num', min: 1, max: 240, value: p.minutes, title: 'За всеки отбор', onchange: (e) => set({ minutes: e.target.value }) })),
+        !manual && h('label', {}, 'Пауза', h('input', { type: 'number', class: 'num', min: 0, max: 60, value: p.gap, title: 'Минути между отборите', onchange: (e) => set({ gap: e.target.value }) }))),
+      p.date ? '' : h('div', { class: 'muted', style: 'margin-bottom:8px' }, 'Сложи дата, за да се отбелязва на екрана кой е „СЕГА“ и кой „СЛЕДВА“.'),
+      !slots.length
+        ? h('div', { class: 'empty' }, c.rows.length ? 'Графикът е празен — натисни „Всички отбори“.' : 'В тази категория още няма отбори. Добави ги в „Отбори“.')
+        : h('div', { class: 'list' }, slots.map((s, i) => h('div', { class: 'row plan-row' + (s.row.teamId ? '' : ' break') + (!isToday || s.from == null ? '' : mins >= s.to ? ' past' : mins >= s.from ? ' now' : '') },
+          manual
+            ? h('input', { type: 'time', class: 'plan-at', value: s.row.at || '', title: 'Начален час на този ред', ...onLeave(s.row.at || '', (at) => api('planRow', { catId: c.id, id: s.row.id, at })) })
+            : h('span', { class: 'plan-time' }, slotText(s)),
+          s.row.teamId ? h('div', { class: 'grow name' }, s.name) : h('input', { class: 'grow', value: s.name, onchange: (e) => api('planRow', { catId: c.id, id: s.row.id, name: e.target.value }) }),
+          h('input', { type: 'number', class: 'num', min: 0, max: 240, value: s.row.minutes || '', placeholder: p.minutes, title: 'Минути само за този ред (празно = обичайните).' + (manual ? '' : ' Следващите се преместват сами.'), onchange: (e) => api('planRow', { catId: c.id, id: s.row.id, minutes: e.target.value }) }),
+          !manual && h('button', { class: 'icon sm', disabled: i === 0, onclick: () => api('planMove', { catId: c.id, id: s.row.id, dir: -1 }) }, '↑'),
+          !manual && h('button', { class: 'icon sm', disabled: i === slots.length - 1, onclick: () => api('planMove', { catId: c.id, id: s.row.id, dir: 1 }) }, '↓'),
+          h('button', { class: 'icon sm', title: 'Махни от графика', onclick: () => api('planRemove', { catId: c.id, id: s.row.id }) }, '✕')))),
+      h('div', { class: 'row', style: 'margin-top:8px' }, addSel,
+        h('button', { class: free.length ? 'primary' : '', disabled: !free.length, onclick: () => api('planFill', { catId: c.id }) }, '➕ Всички отбори'),
+        h('button', { onclick: () => api('planAdd', { catId: c.id, name: 'Почивка', minutes: 15 }) }, '☕ Почивка')),
+      slots.length ? h('div', { class: 'btns' },
+        h('button', { class: 'sm', title: 'Случаен ред на отборите (почивките остават на място)', onclick: () => confirm('Да разбъркам реда на отборите?') && api('planShuffle', { catId: c.id }) }, '🎲 Разбъркай'),
+        h('button', { class: 'sm', onclick: () => confirm(`Изчисти графика на „${catLabel(c)}“?`) && api('planClear', { catId: c.id }) }, '🗑 Изчисти')) : '');
+  }
+  setInterval(() => state && section('plan', renderPlan), 30000); // keep the "now" row current
 
   // ---------- schedule ----------
   function renderSchedule(root) {

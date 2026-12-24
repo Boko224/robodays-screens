@@ -33,7 +33,7 @@ const MIME = {
 };
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match', 'raffle', 'sponsors', 'qr']);
+const ITEM_TYPES = new Set(['video', 'image', 'text', 'leaderboard', 'schedule', 'banner', 'camera', 'match', 'raffle', 'sponsors', 'qr', 'plan']);
 // Иновативни решения: each criterion 0–10; projects new to RoboDays get +15 (regulations).
 const JURY_CRITERIA = 6, JURY_NEW_BONUS = 15;
 // What a judge (judge PIN) may do: only results in the leaderboards.
@@ -482,6 +482,28 @@ function ensureTeam(name) {
   return t;
 }
 const sortSlots = (d) => d.items.sort((a, b) => a.time.localeCompare(b.time, 'bg', { numeric: true }));
+// Timetable of a category (who presents when).
+// auto: only the start, the minutes per team and the order are stored; the times are worked out from them,
+//       so moving a team or a longer slot shifts everyone after it.
+// manual: every row has its own time (at, '' = not set yet) and the rows are kept in order of time.
+const emptyPlan = () => ({ date: '', mode: 'auto', start: '11:00', minutes: 15, gap: 0, rows: [] }); // rows: { id, teamId | null (a break), name, minutes (0 = the usual), at }
+const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+const sortPlan = (p) => { if (p.mode === 'manual') p.rows.sort((x, y) => (x.at || '99').localeCompare(y.at || '99')); };
+// switching to manual starts from the worked-out times; times typed earlier are kept
+function planToManual(p) {
+  const [hh, mm] = p.start.split(':').map(Number);
+  let t = hh * 60 + mm;
+  for (const r of p.rows) {
+    if (!r.at) r.at = `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+    t += (r.minutes || p.minutes) + p.gap;
+  }
+}
+const planOf = (c) => (c.plan ||= emptyPlan());
+const planMin = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(num(v))));
+// a team that left the category leaves its timetable too
+function prunePlan(c) {
+  if (c.plan) c.plan.rows = c.plan.rows.filter((r) => !r.teamId || c.rows.some((x) => x.teamId === r.teamId));
+}
 function moveIn(list, id, dir) {
   const i = list.findIndex((x) => x.id === id);
   const j = i + (dir < 0 ? -1 : 1);
@@ -658,10 +680,10 @@ function handleAction(a, notAuthed, judge = false) {
       break;
     }
     case 'teamJoin': { const t = state.teams.find((x) => x.id === a.teamId); if (!t) throw { status: 404, message: 'Няма такъв отбор' }; joinCategory(needCat(a.catId), t, by); break; }
-    case 'teamLeave': { const c = needCat(a.catId); c.rows = c.rows.filter((r) => r.teamId !== a.teamId); break; }
+    case 'teamLeave': { const c = needCat(a.catId); c.rows = c.rows.filter((r) => r.teamId !== a.teamId); prunePlan(c); break; }
     case 'teamRemove':
       state.teams = state.teams.filter((t) => t.id !== a.id);
-      state.categories.forEach((c) => { c.rows = c.rows.filter((r) => r.teamId !== a.id); });
+      state.categories.forEach((c) => { c.rows = c.rows.filter((r) => r.teamId !== a.id); prunePlan(c); });
       break;
     case 'rowUpdate': {
       const c = needCat(a.catId);
@@ -727,7 +749,50 @@ function handleAction(a, notAuthed, judge = false) {
       break;
     }
     case 'sponsorsTitle': state.sponsors.title = str(a.title, 120); break;
-    case 'rowRemove': { const c = needCat(a.catId); c.rows = c.rows.filter((r) => r.id !== a.id); break; }
+    case 'rowRemove': { const c = needCat(a.catId); c.rows = c.rows.filter((r) => r.id !== a.id); prunePlan(c); break; }
+
+    // ----- timetable of a category -----
+    case 'planSet': {
+      const p = planOf(needCat(a.catId));
+      if ('date' in a) p.date = /^\d{4}-\d{2}-\d{2}$/.test(a.date) ? a.date : '';
+      if (isTime(a.start)) p.start = a.start;
+      if ('minutes' in a) p.minutes = planMin(a.minutes, 1, 240);
+      if ('gap' in a) p.gap = planMin(a.gap, 0, 60);
+      if ((a.mode === 'auto' || a.mode === 'manual') && a.mode !== (p.mode || 'auto')) {
+        p.mode = a.mode;
+        if (p.mode === 'manual') planToManual(p);
+        sortPlan(p);
+      }
+      break;
+    }
+    case 'planFill': { // every team of the category that isn't in the timetable yet
+      const c = needCat(a.catId), p = planOf(c);
+      for (const r of c.rows) if (r.teamId && !p.rows.some((x) => x.teamId === r.teamId)) p.rows.push({ id: uid(), teamId: r.teamId, name: '', minutes: 0 });
+      break;
+    }
+    case 'planAdd': { // one team, or a break (no teamId)
+      const c = needCat(a.catId), p = planOf(c);
+      if (a.teamId && (!c.rows.some((r) => r.teamId === a.teamId) || p.rows.some((r) => r.teamId === a.teamId))) break;
+      p.rows.push({ id: uid(), teamId: a.teamId ? str(a.teamId, 40) : null, name: a.teamId ? '' : str(a.name || 'Почивка', 100), minutes: a.minutes ? planMin(a.minutes, 1, 240) : 0 });
+      break;
+    }
+    case 'planRow': {
+      const r = planOf(needCat(a.catId)).rows.find((x) => x.id === a.id); if (!r) break;
+      if ('minutes' in a) r.minutes = num(a.minutes) > 0 ? planMin(a.minutes, 1, 240) : 0;
+      if ('name' in a && !r.teamId) r.name = str(a.name, 100);
+      if ('at' in a) { r.at = isTime(a.at) ? a.at : ''; sortPlan(planOf(needCat(a.catId))); }
+      break;
+    }
+    case 'planMove': moveIn(planOf(needCat(a.catId)).rows, a.id, a.dir); break;
+    case 'planRemove': { const p = planOf(needCat(a.catId)); p.rows = p.rows.filter((r) => r.id !== a.id); break; }
+    case 'planClear': planOf(needCat(a.catId)).rows = []; break;
+    case 'planShuffle': { // draw the order of the teams; breaks and typed times stay where they are
+      const p = planOf(needCat(a.catId));
+      const teams = p.rows.filter((r) => r.teamId);
+      for (let i = teams.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [teams[i], teams[j]] = [teams[j], teams[i]]; }
+      p.rows = p.rows.map((r) => (r.teamId ? { ...teams.shift(), at: r.at || '' } : r));
+      break;
+    }
 
     // ----- schedule (programme per day) -----
     case 'dayAdd': {

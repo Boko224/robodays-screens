@@ -267,7 +267,7 @@
       layer.append(text, img, el('div', 'tx-bar'));
       fillQr(layer, item);
       try { await img.decode(); } catch {}
-    } else if (['leaderboard', 'schedule', 'match', 'raffle', 'sponsors'].includes(item.type)) {
+    } else if (['leaderboard', 'schedule', 'plan', 'match', 'raffle', 'sponsors'].includes(item.type)) {
       const wrap = el('div', 'board');
       wrap.append(header(), el('div', 'board-body'));
       layer.appendChild(wrap);
@@ -517,6 +517,7 @@
   function renderBoard(entry, animate) {
     if (entry.item.type === 'leaderboard') renderLeaderboard(entry, animate);
     else if (entry.item.type === 'schedule') renderSchedule(entry);
+    else if (entry.item.type === 'plan') renderPlan(entry);
     else if (entry.item.type === 'match') renderMatch(entry);
     else if (entry.item.type === 'raffle') renderRaffle(entry);
     else if (entry.item.type === 'sponsors') renderSponsors(entry);
@@ -693,6 +694,64 @@
     body.replaceChildren(list);
     sizeRows(list, day.items.length, 7);
   }
+  // ---------- timetable of a category (who presents when) ----------
+  // Timetable of a category → [{ row, name, from, to }] in minutes from midnight (null = no time yet).
+  function planTimes(c) {
+    const p = c?.plan; if (!p) return [];
+    const toMin = (v) => { const [hh, mm] = v.split(':').map(Number); return hh * 60 + mm; };
+    const manual = p.mode === 'manual';
+    let t = toMin(p.start);
+    return p.rows.map((row, i) => {
+      const name = row.teamId ? c.rows.find((r) => r.teamId === row.teamId)?.name || '?' : row.name;
+      if (manual && !row.at) return { row, name, from: null, to: null }; // no time yet
+      const from = manual ? toMin(row.at) : t;
+      let to = from + (row.minutes || p.minutes);
+      if (manual) { // a later start cuts the previous one short
+        const next = p.rows.slice(i + 1).find((r) => r.at && r.at > row.at);
+        if (next) to = Math.min(to, toMin(next.at));
+      }
+      t = to + p.gap;
+      return { row, name, from, to };
+    });
+  }
+  const slotText = (s) => (s.from == null ? '—' : `${hhmm(s.from)}–${hhmm(s.to)}`);
+  const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  function renderPlan(entry) {
+    const body = entry.layer.querySelector('.board-body');
+    const c = (state.categories || []).find((x) => x.id === entry.item.categoryId);
+    const slots = planTimes(c);
+    const isToday = !!c?.plan?.date && c.plan.date === todayStr();
+    const now = new Date(); const mins = now.getHours() * 60 + now.getMinutes();
+    const cur = isToday ? slots.findIndex((s) => s.from != null && mins < s.to) : -1; // first one that isn't over
+    const next = isToday ? slots.findIndex((s) => s.from > mins && s.row.teamId) : -1;
+    const status = (s) => (!isToday || s.from == null ? '' : mins >= s.to ? 'past' : mins >= s.from ? 'now' : '');
+    // long lists: during the day start from the last finished one; what still doesn't fit goes on pages
+    const size = innerWidth / innerHeight > 2.5 ? 12 : 10;
+    let list = slots.map((s, i) => ({ ...s, i }));
+    if (list.length > size && cur > 1) list = list.slice(cur - 1);
+    const pages = Math.max(1, Math.ceil(list.length / size));
+    entry.planAt ??= Date.now();
+    const page = Math.floor((Date.now() - entry.planAt) / 8000) % pages;
+    const sig = JSON.stringify([slots, slots.map(status), next, page, pages, c?.name, c?.group, c?.plan?.date, innerWidth, innerHeight]);
+    if (entry.planSig === sig) return;
+    entry.planSig = sig;
+    setHeader(entry.layer, c ? c.name : 'График', [['group', 'График'], c?.group && ['mode', c.group], c?.plan?.date && ['mode', fmtDate(c.plan.date)], pages > 1 && ['mode', `${page + 1} / ${pages}`]]);
+    if (!slots.length) { body.replaceChildren(el('div', 'empty', 'Графикът още не е готов')); return; }
+    const box = el('div', 'sc-list');
+    const part = list.slice(page * size, (page + 1) * size);
+    for (const s of part) {
+      const st = status(s);
+      const row = el('div', `sc-row ${st}${s.row.teamId ? '' : ' break'}`);
+      row.append(el('div', 'sc-time', slotText(s)), el('div', 'sc-text', s.name));
+      if (st === 'now') row.append(el('div', 'sc-now', 'СЕГА'));
+      else if (s.i === next) row.append(el('div', 'sc-now soon', 'СЛЕДВА'));
+      box.appendChild(row);
+    }
+    body.replaceChildren(box);
+    sizeRows(box, part.length, 7);
+  }
+  setInterval(() => { if (shown?.item.type === 'plan') renderPlan(shown); }, 1000);
+
   // keep the "СЕГА" marker current
   setInterval(() => { if (shown?.item.type === 'schedule') renderSchedule(shown); }, 30000);
   addEventListener('resize', () => { if (shown) renderBoard(shown, false); });
